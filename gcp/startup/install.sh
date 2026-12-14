@@ -122,6 +122,11 @@ sudo tar xzf "actions-runner-linux-${MY_ARCH}-${MY_RUNNER_VERSION}.tar.gz"
 sudo ./bin/installdependencies.sh
 echo "GitHub Actions Runner installed successfully"
 
+# Raise vm.max_map_count for the Elasticsearch test container. ES requires >= 262144;
+# the stock Ubuntu GCE image ships 65530, and the value cannot be set from inside a container.
+echo "vm.max_map_count=262144" | sudo tee /etc/sysctl.d/99-elasticsearch.conf > /dev/null
+sudo sysctl -w vm.max_map_count=262144 > /dev/null
+
 # Cleanup: Clear package cache and temporary files
 echo "Cleaning up..."
 sudo apt-get clean

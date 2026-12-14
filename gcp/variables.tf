@@ -67,6 +67,15 @@ variable "github_runner_group" {
   nullable    = false
 }
 
+# Password for the /setup page (basic auth). Empty falls back to the project id (upstream default).
+variable "setup_password" {
+  description = "Basic auth password for the GitHub App setup page"
+  type        = string
+  default     = ""
+  nullable    = false
+  sensitive   = true
+}
+
 variable "github_runners_internal_cidr" {
   description = "The Internal IP Range used for the GitHub Actions Runners"
   type        = string
@@ -230,6 +239,8 @@ variable "github_runners_types" {
     disk_provisioned_throughput = number
     image                       = string
     arch                        = string
+    # Spot VM; default false keeps upstream behaviour, set true per type in terraform.tfvars.
+    spot                        = optional(bool, false)
   }))
   # Similar to https://docs.github.com/en/enterprise-cloud@latest/actions/reference/runners/larger-runners
   default = [
