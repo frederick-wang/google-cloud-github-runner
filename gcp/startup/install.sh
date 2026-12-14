@@ -61,8 +61,6 @@ sudo apt-get install -y \
 	gpg \
 	jq \
 	lsb-release \
-	nodejs \
-	npm \
 	openssh-client \
 	python3-crcmod \
 	python3-openssl \
@@ -72,6 +70,12 @@ sudo apt-get install -y \
 	tar \
 	unzip \
 	zip
+
+# Install Node.js 24 from NodeSource. Ubuntu 24.04 ships Node 18, but the repo's
+# scripts are ESM `.js` files that `node --check` only accepts from Node 22 on
+# (module syntax detection); GitHub-hosted runners also ship a modern Node.
+curl -fsSL https://deb.nodesource.com/setup_24.x | sudo -E bash -
+sudo apt-get install -y nodejs
 
 # Verify required commands are available
 readonly REQUIRED_COMMANDS=(curl gzip jq sed tar)
@@ -92,6 +96,14 @@ sudo apt-get install -y \
 	containerd.io \
 	docker-buildx-plugin \
 	docker-compose-plugin
+
+# Raise the default open-file limit for containers. Docker defaults the soft
+# limit to 1024, and MongoDB aborts with "Too many open files" under the test
+# suite's many collections and indexes (WiredTiger panic, exit code 14).
+sudo mkdir -p /etc/docker /etc/systemd/system/docker.service.d
+printf '{"default-ulimits":{"nofile":{"Name":"nofile","Soft":1048576,"Hard":1048576}}}\n' | sudo tee /etc/docker/daemon.json > /dev/null
+printf '[Service]\nLimitNOFILE=1048576\n' | sudo tee /etc/systemd/system/docker.service.d/limits.conf > /dev/null
+sudo systemctl daemon-reload
 
 # Enable and start Docker service
 sudo systemctl enable docker.service
@@ -121,6 +133,13 @@ sudo tar xzf "actions-runner-linux-${MY_ARCH}-${MY_RUNNER_VERSION}.tar.gz"
 # Run the installation script
 sudo ./bin/installdependencies.sh
 echo "GitHub Actions Runner installed successfully"
+
+# Allow `pip install` into the system interpreter, like GitHub-hosted runners do.
+# Ubuntu 24.04 blocks it through PEP 668, and some repos install test-only deps
+# (e.g. opencc-python-reimplemented) straight from a workflow step.
+printf '[global]\nbreak-system-packages = true\n' | sudo tee /etc/pip.conf > /dev/null
+printf 'PIP_BREAK_SYSTEM_PACKAGES=1\n' | sudo tee /actions-runner/.env > /dev/null
+sudo chown runner:runner /actions-runner/.env
 
 # Raise vm.max_map_count for the Elasticsearch test container. ES requires >= 262144;
 # the stock Ubuntu GCE image ships 65530, and the value cannot be set from inside a container.
