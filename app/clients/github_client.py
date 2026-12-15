@@ -150,6 +150,84 @@ class GitHubClient:
         data = response.json()
         return data['encoded_jit_config'], data['runner']['id']
 
+    def list_installation_repositories(self, headers=None):
+        """Return the installation's repositories as {'name', 'org'} dicts."""
+        headers = headers or self._api_headers()
+        repos = []
+        page = 1
+        while True:
+            response = requests.get(
+                'https://api.github.com/installation/repositories',
+                headers=headers,
+                params={'per_page': 100, 'page': page},
+                timeout=REQUEST_TIMEOUT,
+            )
+            response.raise_for_status()
+            repositories = response.json().get('repositories', [])
+            for item in repositories:
+                owner = item.get('owner') or {}
+                repos.append({
+                    'name': item['full_name'],
+                    'org': owner.get('login') if owner.get('type') == 'Organization' else None,
+                })
+            if len(repositories) < 100:
+                return repos
+            page += 1
+
+    def list_queued_gcp_jobs(self):
+        """Return queued workflow jobs carrying a gcp-* label across the installation."""
+        headers = self._api_headers()
+        jobs = []
+        seen_runs = set()
+        for repo in self.list_installation_repositories(headers=headers):
+            try:
+                for run_status in ('queued', 'in_progress'):
+                    page = 1
+                    while True:
+                        response = requests.get(
+                            f"https://api.github.com/repos/{repo['name']}/actions/runs",
+                            headers=headers,
+                            params={'status': run_status, 'per_page': 100, 'page': page},
+                            timeout=REQUEST_TIMEOUT,
+                        )
+                        response.raise_for_status()
+                        runs = response.json().get('workflow_runs', [])
+                        for run in runs:
+                            if run['id'] in seen_runs:
+                                continue
+                            seen_runs.add(run['id'])
+                            jobs_page = 1
+                            while True:
+                                jobs_response = requests.get(
+                                    f"https://api.github.com/repos/{repo['name']}/actions/runs/{run['id']}/jobs",
+                                    headers=headers,
+                                    params={'per_page': 100, 'page': jobs_page},
+                                    timeout=REQUEST_TIMEOUT,
+                                )
+                                jobs_response.raise_for_status()
+                                run_jobs = jobs_response.json().get('jobs', [])
+                                for job in run_jobs:
+                                    labels = job.get('labels', [])
+                                    if job.get('status') == 'queued' and any(
+                                        label.startswith('gcp-') for label in labels
+                                    ):
+                                        jobs.append({
+                                            'repo': repo['name'],
+                                            'org': repo['org'],
+                                            'job_id': job.get('id'),
+                                            'labels': labels,
+                                            'created_at': job.get('created_at'),
+                                        })
+                                if len(run_jobs) < 100:
+                                    break
+                                jobs_page += 1
+                        if len(runs) < 100:
+                            break
+                        page += 1
+            except requests.RequestException as e:
+                logger.warning("Failed to scan %s: %s", repo['name'], e)
+        return jobs
+
     def delete_runner(self, runner_id, org_name=None, repo_name=None, delivery_id=None):
         """Delete a registered runner by ID."""
         # https://docs.github.com/en/rest/actions/self-hosted-runners#delete-a-self-hosted-runner-from-an-organization

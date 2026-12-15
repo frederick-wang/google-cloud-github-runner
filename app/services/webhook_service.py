@@ -3,9 +3,13 @@ Service for processing webhook events.
 """
 import logging
 import re
+import threading
+from datetime import datetime, timedelta, timezone
 from app.clients import GitHubClient, GCloudClient
 
 logger = logging.getLogger(__name__)
+
+_reconcile_lock = threading.Lock()
 
 
 class WebhookService:
@@ -109,6 +113,7 @@ class WebhookService:
         repo_name,
         org_name,
         delivery_id=None,
+        wait_for_operation=False,
     ):
         """Handle queued workflow job.
 
@@ -148,13 +153,15 @@ class WebhookService:
                 instance_name, [template_name], delivery_id=delivery_id, **scope
             )
             try:
+                kwargs = {'delivery_id': delivery_id, 'runner_label': template_name}
+                if wait_for_operation:
+                    kwargs['wait_for_operation'] = True
                 return self.gcloud_client.create_runner_instance(
                     jit_config,
                     template,
                     instance_name,
                     repo_name,
-                    delivery_id=delivery_id,
-                    runner_label=template_name,
+                    **kwargs,
                 )
             except Exception:
                 # Don't leave an orphaned offline runner registration behind.
@@ -174,6 +181,50 @@ class WebhookService:
                 "Failed to spawn runner: %s, delivery_id: %s", str(e), delivery_id
             )
             raise
+
+    def reconcile_queued_jobs(self):
+        """Create runners for queued gcp-* jobs that have no runner instance.
+
+        Cloud Scheduler calls this every minute. The queue depth per template is the
+        desired count: when more jobs are queued than there are live runner instances,
+        create the difference. Jobs younger than 30 seconds are skipped so the normal
+        workflow_job webhook can finish first.
+        """
+        if not _reconcile_lock.acquire(blocking=False):
+            logger.info("Reconcile already running; skipping this tick")
+            return []
+        try:
+            jobs = self.github_client.list_queued_gcp_jobs()
+            cutoff = datetime.now(timezone.utc) - timedelta(seconds=30)
+            by_template = {}
+            for job in jobs:
+                created = job.get('created_at')
+                if created and datetime.fromisoformat(created.replace('Z', '+00:00')) > cutoff:
+                    continue
+                template = next((label for label in job['labels'] if label.startswith('gcp-')), None)
+                if template:
+                    by_template.setdefault(template, []).append(job)
+            if not by_template:
+                return []
+            active = self.gcloud_client.list_runner_template_counts()
+            created = []
+            for template, template_jobs in by_template.items():
+                deficit = len(template_jobs) - active.get(template, 0)
+                for job in template_jobs[:max(0, deficit)]:
+                    try:
+                        name = self._handle_queued_job(
+                            template, job['repo'], job.get('org'), delivery_id='reconcile',
+                            wait_for_operation=True,
+                        )
+                        if name:
+                            created.append(name)
+                    except Exception as e:
+                        logger.error(
+                            "Reconcile: failed to create runner for %s: %s", job['repo'], e
+                        )
+            return created
+        finally:
+            _reconcile_lock.release()
 
     def _handle_completed_job(self, workflow_job, delivery_id=None):
         """Handle completed workflow job.
