@@ -31,3 +31,15 @@ _Avoid_: Cron sync, poller
 **Cooldown**:
 A temporary backoff window applied to a worker project or zone after a quota or Spot stockout rejection so burst webhooks spill over immediately.
 _Avoid_: Circuit lock, ban
+
+**Dispatch**:
+One attempt to provision and run a JIT runner VM for a GitHub Actions job, identified by its runner name.
+_Avoid_: Item, event, machine
+
+**Dispatch Record**:
+The read-time view of one Dispatch in the admin analytics table, folding its lifecycle events into one row with state, duration, and GitHub job identity.
+_Avoid_: Runner event, log line, job row
+
+**Runner Event**:
+An append-only lifecycle transition (created, failover, failed, completed) recorded for a Dispatch.
+_Avoid_: Audit log, status update
