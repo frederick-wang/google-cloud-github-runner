@@ -588,3 +588,277 @@ class TestReconcileQueuedJobs:
 
         assert service.reconcile_queued_jobs() == []
         service._handle_queued_job.assert_not_called()
+
+
+class TestMultiPoolWebhookLifecycle:
+    """Tests for fast-path multi-pool failover, stateless completed delete, and inflight op tracking."""
+
+    def _setup_two_pools(self, tmp_path):
+        from app.services.pool_service import PoolStore
+
+        store = PoolStore(local_path=str(tmp_path))
+        store.save_config(
+            {
+                "analytics_firestore_enabled": False,
+                "pools": [
+                    {
+                        "key": "p1",
+                        "project_id": "example-proj-1",
+                        "zones": ["asia-east2-a"],
+                        "weight": 100,
+                        "enabled": True,
+                    },
+                    {
+                        "key": "p2",
+                        "project_id": "example-proj-2",
+                        "zones": ["asia-east2-b"],
+                        "weight": 0,
+                        "enabled": True,
+                    },
+                ],
+            }
+        )
+        return store
+
+    @patch("app.services.webhook_service.GCloudClient")
+    @patch("app.services.webhook_service.GitHubClient")
+    def test_sync_quota_error_fails_over_to_standby_pool_and_records_inflight_op(
+        self, mock_gh_class, mock_gc_class, tmp_path
+    ):
+        from app.clients.gcloud_client import GCEApiError, TemplateRef
+
+        store = self._setup_two_pools(tmp_path)
+        mock_gh = Mock()
+        mock_gh.generate_jit_config.side_effect = [("jit-1", 11), ("jit-2", 22)]
+        mock_gh_class.return_value = mock_gh
+
+        mock_gc = Mock()
+        mock_gc.find_template.return_value = TemplateRef("gcp-mid-20260101000001", "https://example/tpl")
+        mock_gc.new_instance_name.side_effect = [
+            "gcp-runner-p1-1111111111111111",
+            "gcp-runner-p2-2222222222222222",
+        ]
+
+        def _create(*args, **kwargs):
+            if kwargs.get("project_id") == "example-proj-1":
+                raise GCEApiError(403, "QUOTA_EXCEEDED", "Quota CPUS_ALL_REGIONS exceeded")
+            mock_gc.last_operation_name = "op-p2-ok"
+            return "gcp-runner-p2-2222222222222222"
+
+        mock_gc.create_runner_instance.side_effect = _create
+        mock_gc_class.return_value = mock_gc
+
+        service = WebhookService(pool_store=store)
+        payload = {
+            "action": "queued",
+            "workflow_job": {"id": 901, "labels": ["gcp-mid"]},
+            "repository": {"html_url": "https://github.com/org/repo", "full_name": "org/repo"},
+        }
+        result = service.handle_workflow_job(payload, delivery_id="failover-1")
+
+        assert result == {"action": "created", "runner_name": "gcp-runner-p2-2222222222222222"}
+        # Failed attempt on p1 cleaned up its JIT runner registration.
+        mock_gh.delete_runner.assert_called_once_with(11, delivery_id="failover-1", repo_name="org/repo")
+        # Pending store recorded inflight op WITHOUT storing plaintext JIT config.
+        pending, _ = store.load_pending()
+        assert len(pending["inflight_ops"]) == 1
+        assert pending["inflight_ops"][0]["op_name"] == "op-p2-ok"
+        assert "jit" not in str(pending["inflight_ops"][0]).lower()
+
+    @patch("app.services.webhook_service.GCloudClient")
+    @patch("app.services.webhook_service.GitHubClient")
+    def test_completed_deletes_exact_pool_including_archived(self, mock_gh_class, mock_gc_class, tmp_path):
+        store = self._setup_two_pools(tmp_path)
+        store.remove_or_archive_pool("p2", active_vm_count=1)
+
+        mock_gc = Mock()
+        mock_gc.delete_runner_instance.return_value = True
+        mock_gc_class.return_value = mock_gc
+        mock_gh_class.return_value = Mock()
+
+        service = WebhookService(pool_store=store)
+        payload = {
+            "action": "completed",
+            "workflow_job": {"runner_name": "gcp-runner-p2-2222222222222222"},
+        }
+        result = service.handle_workflow_job(payload, delivery_id="done-p2")
+
+        assert result == {"action": "deleted", "runner_name": "gcp-runner-p2-2222222222222222"}
+        mock_gc.delete_runner_instance.assert_called_once_with(
+            "gcp-runner-p2-2222222222222222",
+            delivery_id="done-p2",
+            project_id="example-proj-2",
+            zone="asia-east2-b",
+            ignore_not_found=True,
+        )
+
+    @patch("app.services.webhook_service.build_github_client")
+    @patch("app.services.webhook_service.GCloudClient")
+    @patch("app.services.webhook_service.GitHubClient")
+    def test_reconcile_waits_on_running_op_and_retries_only_on_done_error(
+        self, mock_gh_class, mock_gc_class, mock_build_gh, tmp_path
+    ):
+        import time
+        from app.clients.gcloud_client import GCEApiError
+
+        store = self._setup_two_pools(tmp_path)
+        now = time.time()
+        store.save_pending(
+            {
+                "inflight_ops": [
+                    {
+                        "op_name": "op-still-running",
+                        "pool_key": "p1",
+                        "project_id": "example-proj-1",
+                        "zone": "asia-east2-a",
+                        "instance_name": "gcp-runner-p1-aaaaaaaaaaaaaaaa",
+                        "runner_id": 51,
+                        "template_name": "gcp-mid",
+                        "repo": "org/repo",
+                        "org": None,
+                        "app_key": "default",
+                        "job_id": 701,
+                        "created_at": now,
+                    },
+                    {
+                        "op_name": "op-async-failed",
+                        "pool_key": "p1",
+                        "project_id": "example-proj-1",
+                        "zone": "asia-east2-a",
+                        "instance_name": "gcp-runner-p1-bbbbbbbbbbbbbbbb",
+                        "runner_id": 52,
+                        "template_name": "gcp-mid",
+                        "repo": "org/repo",
+                        "org": None,
+                        "app_key": "default",
+                        "job_id": 702,
+                        "created_at": now,
+                    },
+                ],
+                "queued_retries": [],
+                "last_delivery_check_ts": now,
+                "last_full_sweep_ts": now,
+            }
+        )
+
+        mock_gh = Mock()
+        mock_gh.get_job_status.return_value = "queued"
+        mock_build_gh.return_value = mock_gh
+        mock_gh_class.return_value = mock_gh
+
+        mock_gc = Mock()
+        mock_gc.get_zone_operation.side_effect = [
+            {"name": "op-still-running", "status": "RUNNING", "error": None, "errors": []},
+            {
+                "name": "op-async-failed",
+                "status": "DONE",
+                "error": GCEApiError(403, "ZONE_RESOURCE_POOL_EXHAUSTED", "stockout"),
+                "errors": [{"code": "ZONE_RESOURCE_POOL_EXHAUSTED"}],
+            },
+        ]
+        mock_gc_class.return_value = mock_gc
+
+        service = WebhookService(pool_store=store)
+        service._handle_queued_job = Mock(return_value="gcp-runner-p2-cccccccccccccccc")
+
+        created = service.reconcile_queued_jobs()
+
+        # op-still-running stayed in pending without deleting runner 51 or double-spawning!
+        # op-async-failed deleted runner 52 and retried job 702.
+        assert created == ["gcp-runner-p2-cccccccccccccccc"]
+        mock_gh.delete_runner.assert_called_once_with(52, delivery_id="reconcile-op", repo_name="org/repo")
+        pending_after, _ = store.load_pending()
+        assert [op["op_name"] for op in pending_after["inflight_ops"]] == ["op-still-running"]
+        assert pending_after["queued_retries"] == []
+
+    @patch("app.services.webhook_service.build_github_client")
+    @patch("app.services.webhook_service.GCloudClient")
+    def test_reconcile_skips_unfinished_app_isolates_sweep_error_and_drops_unknown_app_key(
+        self, mock_gc_class, mock_build_gh, monkeypatch, tmp_path
+    ):
+        import json
+        import time
+
+        store = self._setup_two_pools(tmp_path)
+        monkeypatch.setenv(
+            "GITHUB_APPS_JSON",
+            json.dumps(
+                [
+                    {
+                        "key": "broken",
+                        "app_id": "1001",
+                        "installation_id": "5001",
+                        "private_key": "P1",
+                        "webhook_secret": "W1",
+                    },
+                    {
+                        "key": "healthy",
+                        "app_id": "1002",
+                        "installation_id": "5002",
+                        "private_key": "P2",
+                        "webhook_secret": "W2",
+                    },
+                    {
+                        "key": "unfinished",
+                        "app_id": "1003",
+                        "installation_id": "",
+                        "private_key": "P3",
+                        "webhook_secret": "W3",
+                    },
+                ]
+            ),
+        )
+        now = time.time()
+        store.save_pending(
+            {
+                "inflight_ops": [],
+                "queued_retries": [
+                    {
+                        "template_name": "gcp-mid",
+                        "repo": "deleted-org/repo",
+                        "org": None,
+                        "app_key": "deleted-app",
+                        "job_id": 999,
+                        "created_at": now,
+                    }
+                ],
+                "last_delivery_check_ts": now,
+                "last_full_sweep_ts": 0,
+            }
+        )
+
+        broken_gh = Mock()
+        broken_gh.list_runner_jobs_snapshot.side_effect = RuntimeError("GitHub 403 revoked")
+        healthy_gh = Mock()
+        healthy_gh.list_runner_jobs_snapshot.return_value = {
+            "queued": [
+                {
+                    "job_id": 888,
+                    "repo": "good-org/repo",
+                    "org": None,
+                    "labels": ["gcp-mid"],
+                    "template": "gcp-mid",
+                    "created_at": "2020-01-01T00:00:00Z",
+                }
+            ],
+            "in_progress_counts": {},
+        }
+
+        def _build(cfg):
+            assert cfg.key != "unfinished"  # Unfinished app must never be built/reconciled.
+            return broken_gh if cfg.key == "broken" else healthy_gh
+
+        mock_build_gh.side_effect = _build
+        mock_gc_class.return_value.list_runner_status_counts.return_value = ({}, {})
+
+        service = WebhookService(pool_store=store)
+        service._handle_queued_job = Mock(return_value="gcp-runner-p1-1111222233334444")
+
+        created = service.reconcile_queued_jobs(force_sweep=True)
+
+        # Healthy app succeeded despite broken app raising, and deleted-app retry was dropped (not sent to default).
+        assert created == ["gcp-runner-p1-1111222233334444"]
+        assert service._handle_queued_job.call_count == 1
+        assert service._handle_queued_job.call_args.kwargs["app_key"] == "healthy"
+        pending_after, _ = store.load_pending()
+        assert pending_after["queued_retries"] == []

@@ -34,6 +34,10 @@ module "cloud_run_github_runners_manager" {
         GOOGLE_CLOUD_ZONE    = "${var.region}-${var.zone}"
         GITHUB_RUNNER_GROUP  = var.github_runner_group
         RECONCILE_TOKEN      = var.reconcile_token
+        POOL_CONFIG_BUCKET   = module.gcs-github-runners-config.name
+        ADMIN_PASSWORD       = var.admin_password
+        SECRET_KEY           = var.secret_key
+        GITHUB_APPS_JSON     = var.github_apps_json
       }
       env_from_key = {
         GITHUB_APP_ID = {

@@ -75,6 +75,37 @@ variable "reconcile_token" {
   sensitive   = true
 }
 
+variable "admin_password" {
+  description = "Password for the /admin control panel (must differ from project_id)"
+  type        = string
+  default     = ""
+  nullable    = false
+  sensitive   = true
+}
+
+variable "secret_key" {
+  description = "Stable Flask session signing key for /admin sessions"
+  type        = string
+  default     = ""
+  nullable    = false
+  sensitive   = true
+}
+
+variable "github_apps_json" {
+  description = "Optional JSON array of multiple private GitHub App credential sets"
+  type        = string
+  default     = ""
+  nullable    = false
+  sensitive   = true
+}
+
+variable "source_image_project_id" {
+  description = "Optional GCP project ID hosting shared custom runner VM images (empty uses var.project_id)"
+  type        = string
+  default     = ""
+  nullable    = false
+}
+
 variable "github_runners_internal_cidr" {
   description = "The Internal IP Range used for the GitHub Actions Runners"
   type        = string

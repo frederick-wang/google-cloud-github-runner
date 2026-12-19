@@ -3,6 +3,7 @@ from unittest.mock import Mock, patch
 from app import create_app
 from app.clients.gcloud_client import GCloudClient
 from app.clients.github_client import GitHubClient
+from app.services.pool_service import PoolStore
 
 
 @pytest.fixture(autouse=True)
@@ -11,9 +12,11 @@ def setup_test_env(monkeypatch):
     monkeypatch.setenv('GOOGLE_CLOUD_PROJECT', 'test-project')
     GCloudClient.clear_caches()
     GitHubClient.clear_caches()
+    PoolStore.clear_caches()
     yield
     GCloudClient.clear_caches()
     GitHubClient.clear_caches()
+    PoolStore.clear_caches()
 
 
 @pytest.fixture
