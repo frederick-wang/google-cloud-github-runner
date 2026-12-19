@@ -158,3 +158,630 @@ class TestAnalyticsService:
         assert done_event["template"] == "gcp-std"
         assert done_event["repo"] == "org/app"
         assert done_event["app_key"] == "org"
+
+    def test_get_summary_folds_pair_and_completed_job_identity_overrides_created(self, monkeypatch):
+        monkeypatch.setenv("GOOGLE_CLOUD_PROJECT", "example-ctrl")
+        session = MagicMock()
+        session.request.return_value = _mock_resp(
+            200,
+            [
+                {
+                    "document": {
+                        "name": "doc-completed",
+                        "fields": {
+                            "pool_key": {"stringValue": "p2"},
+                            "project_id": {"stringValue": "example-p2"},
+                            "zone": {"stringValue": ""},
+                            "template": {"stringValue": "gcp-std"},
+                            "repo": {"stringValue": "org/actual-repo"},
+                            "app_key": {"stringValue": "org"},
+                            "runner_name": {"stringValue": "gcp-runner-p2-abcd1234abcd1234"},
+                            "outcome": {"stringValue": "completed"},
+                            "created_at": {"stringValue": "2026-12-19T11:54:35Z"},
+                            "job_id": {"integerValue": "101"},
+                            "run_id": {"integerValue": "201"},
+                            "job_url": {
+                                "stringValue": "https://github.com/org/actual-repo/actions/runs/201/job/101"
+                            },
+                            "job_started_at": {"stringValue": "2026-12-19T11:50:05Z"},
+                            "job_completed_at": {"stringValue": "2026-12-19T11:54:30Z"},
+                        },
+                    }
+                },
+                {
+                    "document": {
+                        "name": "doc-created",
+                        "fields": {
+                            "pool_key": {"stringValue": "p2"},
+                            "project_id": {"stringValue": "example-p2"},
+                            "zone": {"stringValue": "asia-east2-a"},
+                            "template": {"stringValue": "gcp-std"},
+                            "repo": {"stringValue": "org/trigger-repo"},
+                            "app_key": {"stringValue": "org"},
+                            "runner_name": {"stringValue": "gcp-runner-p2-abcd1234abcd1234"},
+                            "outcome": {"stringValue": "created"},
+                            "created_at": {"stringValue": "2026-12-19T11:50:00Z"},
+                            "job_id": {"integerValue": "100"},
+                            "run_id": {"integerValue": "200"},
+                            "job_url": {
+                                "stringValue": "https://github.com/org/trigger-repo/actions/runs/200/job/100"
+                            },
+                        },
+                    }
+                },
+                {
+                    "document": {
+                        "name": "doc-completed-dup",
+                        "fields": {
+                            "pool_key": {"stringValue": "p-dup"},
+                            "runner_name": {"stringValue": "gcp-runner-p2-abcd1234abcd1234"},
+                            "outcome": {"stringValue": "completed"},
+                            "repo": {"stringValue": "org/late-duplicate"},
+                            "created_at": {"stringValue": "2026-12-19T11:54:40Z"},
+                            "job_id": {"integerValue": "102"},
+                        },
+                    }
+                },
+            ],
+        )
+        with patch.object(GCloudClient, "_get_session", return_value=session):
+            summary = AnalyticsService().get_summary(limit=10)
+
+        assert len(summary["recent"]) == 1
+        item = summary["recent"][0]
+        assert item["outcome"] == "completed"
+        assert item["created_at"] == "2026-12-19T11:50:00Z"
+        assert item["completed_at"] == "2026-12-19T11:54:35Z"
+        assert item["duration_seconds"] == 275
+        assert item["duration_text"] == "04:35"
+        assert item["repo"] == "org/actual-repo"
+        assert item["job_id"] == 101
+        assert item["run_id"] == 201
+        assert item["job_url"] == "https://github.com/org/actual-repo/actions/runs/201/job/101"
+        assert item["template"] == "gcp-std"
+        assert item["app_key"] == "org"
+        assert item["zone"] == "asia-east2-a"
+        assert len(summary["by_pool"]) == 1
+        assert summary["by_pool"][0]["created"] == 1
+        assert summary["by_pool"][0]["completed"] == 1
+
+    def test_get_summary_completed_identity_without_repo_clears_trigger_repo(self, monkeypatch):
+        monkeypatch.setenv("GOOGLE_CLOUD_PROJECT", "example-ctrl")
+        session = MagicMock()
+        session.request.return_value = _mock_resp(
+            200,
+            [
+                {
+                    "document": {
+                        "name": "doc-created",
+                        "fields": {
+                            "pool_key": {"stringValue": "p2"},
+                            "runner_name": {"stringValue": "gcp-runner-p2-3333"},
+                            "outcome": {"stringValue": "created"},
+                            "repo": {"stringValue": "org/trigger-repo"},
+                            "created_at": {"stringValue": "2026-12-19T10:00:00Z"},
+                        },
+                    }
+                },
+                {
+                    "document": {
+                        "name": "doc-completed",
+                        "fields": {
+                            "pool_key": {"stringValue": "p2"},
+                            "runner_name": {"stringValue": "gcp-runner-p2-3333"},
+                            "outcome": {"stringValue": "completed"},
+                            "job_id": {"integerValue": "301"},
+                            "run_id": {"integerValue": "302"},
+                            "job_url": {
+                                "stringValue": "https://github.com/org/actual-repo/actions/runs/302/job/301"
+                            },
+                            "created_at": {"stringValue": "2026-12-19T10:05:00Z"},
+                        },
+                    }
+                },
+            ],
+        )
+        with patch.object(GCloudClient, "_get_session", return_value=session):
+            summary = AnalyticsService().get_summary(limit=10)
+
+        assert len(summary["recent"]) == 1
+        item = summary["recent"][0]
+        assert item["repo"] == ""
+        assert item["job_url"] == "https://github.com/org/actual-repo/actions/runs/302/job/301"
+        assert item["job_id"] == 301
+
+    def test_get_summary_failed_outcome_uses_failed_reason(self, monkeypatch):
+        monkeypatch.setenv("GOOGLE_CLOUD_PROJECT", "example-ctrl")
+        session = MagicMock()
+        session.request.return_value = _mock_resp(
+            200,
+            [
+                {
+                    "document": {
+                        "name": "doc-created",
+                        "fields": {
+                            "pool_key": {"stringValue": "p1"},
+                            "runner_name": {"stringValue": "gcp-runner-p1-f1"},
+                            "outcome": {"stringValue": "created"},
+                            "created_at": {"stringValue": "2026-12-18T10:00:00Z"},
+                        },
+                    }
+                },
+                {
+                    "document": {
+                        "name": "doc-failed",
+                        "fields": {
+                            "pool_key": {"stringValue": "p1"},
+                            "runner_name": {"stringValue": "gcp-runner-p1-f1"},
+                            "outcome": {"stringValue": "failed"},
+                            "reason": {"stringValue": "RATE_LIMIT"},
+                            "zone": {"stringValue": "asia-east2-a"},
+                            "template": {"stringValue": "gcp-mid"},
+                            "repo": {"stringValue": "org/failed-repo"},
+                            "app_key": {"stringValue": "org"},
+                            "created_at": {"stringValue": "2026-12-18T10:01:00Z"},
+                        },
+                    }
+                },
+            ],
+        )
+        with patch.object(GCloudClient, "_get_session", return_value=session):
+            summary = AnalyticsService().get_summary(limit=10)
+
+        assert len(summary["recent"]) == 1
+        item = summary["recent"][0]
+        assert item["outcome"] == "failed"
+        assert item["reason"] == "RATE_LIMIT"
+        assert item["zone"] == "asia-east2-a"
+        assert item["template"] == "gcp-mid"
+        assert item["repo"] == "org/failed-repo"
+        assert item["app_key"] == "org"
+        assert item["duration_seconds"] is None
+        assert summary["by_pool"][0]["created"] == 1
+        assert summary["by_pool"][0]["failed"] == 1
+
+    def test_get_summary_completed_precedes_failed(self, monkeypatch):
+        monkeypatch.setenv("GOOGLE_CLOUD_PROJECT", "example-ctrl")
+        session = MagicMock()
+        session.request.return_value = _mock_resp(
+            200,
+            [
+                {
+                    "document": {
+                        "name": "doc-failed",
+                        "fields": {
+                            "pool_key": {"stringValue": "p1"},
+                            "runner_name": {"stringValue": "gcp-runner-p1-f2"},
+                            "outcome": {"stringValue": "failed"},
+                            "reason": {"stringValue": "STOCKOUT"},
+                            "created_at": {"stringValue": "2026-12-18T10:01:00Z"},
+                        },
+                    }
+                },
+                {
+                    "document": {
+                        "name": "doc-completed",
+                        "fields": {
+                            "pool_key": {"stringValue": "p1"},
+                            "runner_name": {"stringValue": "gcp-runner-p1-f2"},
+                            "outcome": {"stringValue": "completed"},
+                            "created_at": {"stringValue": "2026-12-18T10:02:00Z"},
+                        },
+                    }
+                },
+            ],
+        )
+        with patch.object(GCloudClient, "_get_session", return_value=session):
+            summary = AnalyticsService().get_summary(limit=10)
+
+        assert len(summary["recent"]) == 1
+        item = summary["recent"][0]
+        assert item["outcome"] == "completed"
+        assert item["reason"] == ""
+        assert item["created_at"] == ""
+        assert item["completed_at"] == "2026-12-18T10:02:00Z"
+        assert item["duration_seconds"] is None
+        assert summary["by_pool"][0]["failed"] == 1
+        assert summary["by_pool"][0]["completed"] == 1
+
+    def test_get_summary_invalid_and_reversed_timestamps(self, monkeypatch):
+        monkeypatch.setenv("GOOGLE_CLOUD_PROJECT", "example-ctrl")
+        session = MagicMock()
+        session.request.return_value = _mock_resp(
+            200,
+            [
+                {
+                    "document": {
+                        "name": "bad-created",
+                        "fields": {
+                            "pool_key": {"stringValue": "p1"},
+                            "runner_name": {"stringValue": "gcp-runner-r-bad"},
+                            "outcome": {"stringValue": "created"},
+                            "created_at": {"stringValue": "not-a-date"},
+                        },
+                    }
+                },
+                {
+                    "document": {
+                        "name": "bad-completed",
+                        "fields": {
+                            "pool_key": {"stringValue": "p1"},
+                            "runner_name": {"stringValue": "gcp-runner-r-bad"},
+                            "outcome": {"stringValue": "completed"},
+                            "created_at": {"stringValue": "not-a-date"},
+                            "job_started_at": {"stringValue": "2026-12-19T11:50:00Z"},
+                            "job_completed_at": {"stringValue": "2026-12-19T11:54:00Z"},
+                        },
+                    }
+                },
+                {
+                    "document": {
+                        "name": "rev-created",
+                        "fields": {
+                            "pool_key": {"stringValue": "p1"},
+                            "runner_name": {"stringValue": "gcp-runner-r-rev"},
+                            "outcome": {"stringValue": "created"},
+                            "created_at": {"stringValue": "2026-12-19T12:00:00Z"},
+                        },
+                    }
+                },
+                {
+                    "document": {
+                        "name": "rev-completed",
+                        "fields": {
+                            "pool_key": {"stringValue": "p1"},
+                            "runner_name": {"stringValue": "gcp-runner-r-rev"},
+                            "outcome": {"stringValue": "completed"},
+                            "created_at": {"stringValue": "2026-12-19T11:00:00Z"},
+                        },
+                    }
+                },
+            ],
+        )
+        with patch.object(GCloudClient, "_get_session", return_value=session):
+            summary = AnalyticsService().get_summary(limit=10)
+
+        assert len(summary["recent"]) == 2
+        assert summary["recent"][0]["runner_name"] == "gcp-runner-r-rev"
+        assert summary["recent"][0]["duration_seconds"] == 0
+        assert summary["recent"][0]["duration_text"] == "00:00"
+        assert summary["recent"][1]["runner_name"] == "gcp-runner-r-bad"
+        assert summary["recent"][1]["created_at"] == ""
+        assert summary["recent"][1]["completed_at"] == ""
+        assert summary["recent"][1]["duration_seconds"] is None
+        assert summary["recent"][1]["duration_text"] == ""
+
+    def test_get_summary_failover_precedence_dedupes_and_clears_duration(self, monkeypatch):
+        monkeypatch.setenv("GOOGLE_CLOUD_PROJECT", "example-ctrl")
+        session = MagicMock()
+        session.request.return_value = _mock_resp(
+            200,
+            [
+                {
+                    "document": {
+                        "name": "doc-created",
+                        "fields": {
+                            "pool_key": {"stringValue": "p1"},
+                            "runner_name": {"stringValue": "gcp-runner-p1-1111"},
+                            "outcome": {"stringValue": "created"},
+                            "repo": {"stringValue": "org/repo"},
+                            "job_id": {"integerValue": "1"},
+                            "run_id": {"integerValue": "2"},
+                            "job_url": {"stringValue": "https://github.com/org/repo/actions/runs/2/job/1"},
+                            "created_at": {"stringValue": "2026-12-18T10:00:00Z"},
+                        },
+                    }
+                },
+                {
+                    "document": {
+                        "name": "doc-created-dup",
+                        "fields": {
+                            "pool_key": {"stringValue": "p1"},
+                            "runner_name": {"stringValue": "gcp-runner-p1-1111"},
+                            "outcome": {"stringValue": "created"},
+                            "created_at": {"stringValue": "2026-12-18T10:00:01Z"},
+                        },
+                    }
+                },
+                {
+                    "document": {
+                        "name": "doc-failover",
+                        "fields": {
+                            "pool_key": {"stringValue": "p1"},
+                            "runner_name": {"stringValue": "gcp-runner-p1-1111"},
+                            "outcome": {"stringValue": "failover"},
+                            "reason": {"stringValue": "QUOTA_EXCEEDED"},
+                            "job_url": {"stringValue": "javascript:alert(1)"},
+                            "created_at": {"stringValue": "2026-12-18T10:00:02Z"},
+                        },
+                    }
+                },
+                {
+                    "document": {
+                        "name": "doc-failover-dup",
+                        "fields": {
+                            "pool_key": {"stringValue": "p1"},
+                            "runner_name": {"stringValue": "gcp-runner-p1-1111"},
+                            "outcome": {"stringValue": "failover"},
+                            "reason": {"stringValue": "OTHER"},
+                            "created_at": {"stringValue": "2026-12-18T10:00:03Z"},
+                        },
+                    }
+                },
+            ],
+        )
+        with patch.object(GCloudClient, "_get_session", return_value=session):
+            summary = AnalyticsService().get_summary(limit=10)
+
+        assert len(summary["recent"]) == 1
+        item = summary["recent"][0]
+        assert item["outcome"] == "failover"
+        assert item["reason"] == "QUOTA_EXCEEDED"
+        assert item["created_at"] == "2026-12-18T10:00:00Z"
+        assert item["job_url"] == "https://github.com/org/repo/actions/runs/2/job/1"
+        assert item["duration_seconds"] is None
+        assert item["duration_text"] == ""
+        assert summary["by_pool"][0]["created"] == 1
+        assert summary["by_pool"][0]["failover"] == 1
+
+    def test_get_summary_orphan_completion_uses_job_timestamps_and_drops_bad_url(self, monkeypatch):
+        monkeypatch.setenv("GOOGLE_CLOUD_PROJECT", "example-ctrl")
+        session = MagicMock()
+        session.request.return_value = _mock_resp(
+            200,
+            [
+                {
+                    "document": {
+                        "name": "doc-done",
+                        "fields": {
+                            "pool_key": {"stringValue": "p2"},
+                            "runner_name": {"stringValue": "gcp-runner-p2-2222"},
+                            "outcome": {"stringValue": "completed"},
+                            "repo": {"stringValue": "org/repo"},
+                            "job_url": {"stringValue": "javascript:alert(1)"},
+                            "job_started_at": {"stringValue": "2026-12-19T11:50:00Z"},
+                            "job_completed_at": {"stringValue": "2026-12-19T11:54:00Z"},
+                            "created_at": {"stringValue": "2026-12-19T12:00:00Z"},
+                        },
+                    }
+                },
+            ],
+        )
+        with patch.object(GCloudClient, "_get_session", return_value=session):
+            summary = AnalyticsService().get_summary(limit=10)
+
+        assert len(summary["recent"]) == 1
+        item = summary["recent"][0]
+        assert item["created_at"] == "2026-12-19T11:50:00Z"
+        assert item["completed_at"] == "2026-12-19T12:00:00Z"
+        assert item["duration_seconds"] == 240
+        assert item["duration_text"] == "04:00"
+        assert item["job_url"] == ""
+
+    def test_get_summary_keeps_legacy_events_without_runner_name_separate(self, monkeypatch):
+        monkeypatch.setenv("GOOGLE_CLOUD_PROJECT", "example-ctrl")
+        session = MagicMock()
+        session.request.return_value = _mock_resp(
+            200,
+            [
+                {
+                    "document": {
+                        "name": "doc-a",
+                        "fields": {
+                            "pool_key": {"stringValue": "p1"},
+                            "outcome": {"stringValue": "created"},
+                            "repo": {"stringValue": "org/a"},
+                            "created_at": {"stringValue": "2026-12-18T10:00:00Z"},
+                        },
+                    }
+                },
+                {
+                    "document": {
+                        "name": "doc-b",
+                        "fields": {
+                            "pool_key": {"stringValue": "p1"},
+                            "outcome": {"stringValue": "failover"},
+                            "reason": {"stringValue": "STOCKOUT"},
+                            "repo": {"stringValue": "org/b"},
+                            "created_at": {"stringValue": "2026-12-18T10:05:00Z"},
+                        },
+                    }
+                },
+            ],
+        )
+        with patch.object(GCloudClient, "_get_session", return_value=session):
+            summary = AnalyticsService().get_summary(limit=10)
+
+        assert len(summary["recent"]) == 2
+        assert summary["recent"][0]["outcome"] == "failover"
+        assert summary["recent"][0]["repo"] == "org/b"
+        assert summary["recent"][1]["outcome"] == "created"
+        assert summary["recent"][1]["repo"] == "org/a"
+        assert summary["by_pool"][0]["created"] == 1
+        assert summary["by_pool"][0]["failover"] == 1
+
+    def test_get_summary_sorts_by_start_and_limits_after_folding(self, monkeypatch):
+        monkeypatch.setenv("GOOGLE_CLOUD_PROJECT", "example-ctrl")
+        session = MagicMock()
+        session.request.return_value = _mock_resp(
+            200,
+            [
+                {
+                    "document": {
+                        "name": "r1-created",
+                        "fields": {
+                            "pool_key": {"stringValue": "p1"},
+                            "runner_name": {"stringValue": "gcp-runner-r1"},
+                            "outcome": {"stringValue": "created"},
+                            "created_at": {"stringValue": "2026-12-18T09:00:00Z"},
+                        },
+                    }
+                },
+                {
+                    "document": {
+                        "name": "r1-completed",
+                        "fields": {
+                            "pool_key": {"stringValue": "p1"},
+                            "runner_name": {"stringValue": "gcp-runner-r1"},
+                            "outcome": {"stringValue": "completed"},
+                            "created_at": {"stringValue": "2026-12-18T10:00:00Z"},
+                        },
+                    }
+                },
+                {
+                    "document": {
+                        "name": "r2-created",
+                        "fields": {
+                            "pool_key": {"stringValue": "p1"},
+                            "runner_name": {"stringValue": "gcp-runner-r2"},
+                            "outcome": {"stringValue": "created"},
+                            "created_at": {"stringValue": "2026-12-18T10:30:00Z"},
+                        },
+                    }
+                },
+                {
+                    "document": {
+                        "name": "r3-created",
+                        "fields": {
+                            "pool_key": {"stringValue": "p1"},
+                            "runner_name": {"stringValue": "gcp-runner-r3"},
+                            "outcome": {"stringValue": "created"},
+                            "created_at": {"stringValue": "2026-12-18T08:00:00Z"},
+                        },
+                    }
+                },
+                {
+                    "document": {
+                        "name": "orphan-completed",
+                        "fields": {
+                            "pool_key": {"stringValue": "p1"},
+                            "runner_name": {"stringValue": "gcp-runner-orphan"},
+                            "outcome": {"stringValue": "completed"},
+                            "created_at": {"stringValue": "2026-12-18T12:00:00Z"},
+                        },
+                    }
+                },
+            ],
+        )
+        with patch.object(GCloudClient, "_get_session", return_value=session):
+            summary = AnalyticsService().get_summary(limit=2)
+
+        assert len(summary["recent"]) == 2
+        assert summary["recent"][0]["runner_name"] == "gcp-runner-r2"
+        assert summary["recent"][1]["runner_name"] == "gcp-runner-r1"
+        assert summary["recent"][1]["outcome"] == "completed"
+        assert summary["recent"][1]["duration_seconds"] == 3600
+        assert summary["recent"][1]["duration_text"] == "1:00:00"
+
+    def test_get_summary_sorts_same_start_by_completed_desc(self, monkeypatch):
+        monkeypatch.setenv("GOOGLE_CLOUD_PROJECT", "example-ctrl")
+        session = MagicMock()
+        session.request.return_value = _mock_resp(
+            200,
+            [
+                {
+                    "document": {
+                        "name": "a-created",
+                        "fields": {
+                            "pool_key": {"stringValue": "p1"},
+                            "runner_name": {"stringValue": "runner-a"},
+                            "outcome": {"stringValue": "created"},
+                            "created_at": {"stringValue": "2026-12-19T10:00:00Z"},
+                        },
+                    }
+                },
+                {
+                    "document": {
+                        "name": "a-completed",
+                        "fields": {
+                            "pool_key": {"stringValue": "p1"},
+                            "runner_name": {"stringValue": "runner-a"},
+                            "outcome": {"stringValue": "completed"},
+                            "created_at": {"stringValue": "2026-12-19T10:05:00Z"},
+                        },
+                    }
+                },
+                {
+                    "document": {
+                        "name": "b-created",
+                        "fields": {
+                            "pool_key": {"stringValue": "p1"},
+                            "runner_name": {"stringValue": "runner-b"},
+                            "outcome": {"stringValue": "created"},
+                            "created_at": {"stringValue": "2026-12-19T10:00:00Z"},
+                        },
+                    }
+                },
+                {
+                    "document": {
+                        "name": "b-completed",
+                        "fields": {
+                            "pool_key": {"stringValue": "p1"},
+                            "runner_name": {"stringValue": "runner-b"},
+                            "outcome": {"stringValue": "completed"},
+                            "created_at": {"stringValue": "2026-12-19T10:10:00Z"},
+                        },
+                    }
+                },
+            ],
+        )
+        with patch.object(GCloudClient, "_get_session", return_value=session):
+            summary = AnalyticsService().get_summary(limit=10)
+
+        assert summary["recent"][0]["runner_name"] == "runner-b"
+        assert summary["recent"][1]["runner_name"] == "runner-a"
+
+    def test_get_summary_keeps_failover_attempt_separate_from_succeeded_dispatch(self, monkeypatch):
+        monkeypatch.setenv("GOOGLE_CLOUD_PROJECT", "example-ctrl")
+        session = MagicMock()
+        session.request.return_value = _mock_resp(
+            200,
+            [
+                {
+                    "document": {
+                        "name": "attempt-failover",
+                        "fields": {
+                            "pool_key": {"stringValue": "p1"},
+                            "runner_name": {"stringValue": "runner-attempt-1"},
+                            "outcome": {"stringValue": "failover"},
+                            "reason": {"stringValue": "QUOTA_EXCEEDED"},
+                            "job_id": {"integerValue": "700"},
+                            "created_at": {"stringValue": "2026-12-19T10:00:00Z"},
+                        },
+                    }
+                },
+                {
+                    "document": {
+                        "name": "attempt-created",
+                        "fields": {
+                            "pool_key": {"stringValue": "p2"},
+                            "runner_name": {"stringValue": "runner-attempt-2"},
+                            "outcome": {"stringValue": "created"},
+                            "job_id": {"integerValue": "700"},
+                            "created_at": {"stringValue": "2026-12-19T10:00:05Z"},
+                        },
+                    }
+                },
+                {
+                    "document": {
+                        "name": "attempt-completed",
+                        "fields": {
+                            "pool_key": {"stringValue": "p2"},
+                            "runner_name": {"stringValue": "runner-attempt-2"},
+                            "outcome": {"stringValue": "completed"},
+                            "job_id": {"integerValue": "700"},
+                            "created_at": {"stringValue": "2026-12-19T10:02:05Z"},
+                        },
+                    }
+                },
+            ],
+        )
+        with patch.object(GCloudClient, "_get_session", return_value=session):
+            summary = AnalyticsService().get_summary(limit=10)
+
+        assert len(summary["recent"]) == 2
+        assert summary["recent"][0]["runner_name"] == "runner-attempt-2"
+        assert summary["recent"][0]["outcome"] == "completed"
+        assert summary["recent"][0]["duration_seconds"] == 120
+        assert summary["recent"][1]["runner_name"] == "runner-attempt-1"
+        assert summary["recent"][1]["outcome"] == "failover"

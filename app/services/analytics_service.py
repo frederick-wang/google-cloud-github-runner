@@ -8,6 +8,7 @@ import os
 import threading
 
 from app.clients.gcloud_client import GCloudClient, region_from_zone
+from app.utils.security import sanitize_github_job_url
 
 logger = logging.getLogger(__name__)
 
@@ -16,6 +17,63 @@ FIRESTORE_TIMEOUT = 10
 COLLECTION_NAME = "runner_events"
 MAX_STORED_EVENTS = 500
 PRUNE_EVERY_N_WRITES = 20
+_TIMESTAMP_FLOOR = datetime.min.replace(tzinfo=timezone.utc)
+
+
+def _parse_timestamp(value):
+    """Parse an ISO-8601 timestamp into an aware UTC datetime, or None."""
+    if not isinstance(value, str) or not value:
+        return None
+    try:
+        parsed = datetime.fromisoformat(value.replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    if parsed.tzinfo is None:
+        parsed = parsed.replace(tzinfo=timezone.utc)
+    return parsed.astimezone(timezone.utc)
+
+
+def _sort_time(value):
+    parsed = _parse_timestamp(value)
+    return parsed if parsed is not None else _TIMESTAMP_FLOOR
+
+
+def _valid_timestamp(value):
+    return value if _parse_timestamp(value) is not None else ""
+
+
+def _seconds_between(start_value, end_value):
+    start = _parse_timestamp(start_value)
+    end = _parse_timestamp(end_value)
+    if start is None or end is None:
+        return None
+    return max(0, int((end - start).total_seconds()))
+
+
+def _format_duration(seconds):
+    if seconds is None:
+        return ""
+    hours, remainder = divmod(int(seconds), 3600)
+    minutes, secs = divmod(remainder, 60)
+    if hours:
+        return f"{hours}:{minutes:02d}:{secs:02d}"
+    return f"{minutes:02d}:{secs:02d}"
+
+
+def _earliest_event(current, candidate):
+    if current is None:
+        return candidate
+    candidate_ts = _parse_timestamp(candidate.get("created_at", ""))
+    current_ts = _parse_timestamp(current.get("created_at", ""))
+    if candidate_ts is None:
+        return current
+    if current_ts is None or candidate_ts < current_ts:
+        return candidate
+    return current
+
+
+def _runner_key(item, index):
+    return item.get("runner_name") or item.get("_name") or f"event-{index}"
 
 
 def _to_firestore_fields(event):
@@ -171,7 +229,7 @@ class AnalyticsService:
         return deleted
 
     def get_summary(self, limit=50):
-        """Return per-pool aggregated counts and the latest runner events."""
+        """Return per-pool aggregated counts and folded dispatch records."""
         if not self.project_id:
             return {"by_pool": [], "recent": []}
         session = GCloudClient._get_session()
@@ -192,48 +250,194 @@ class AnalyticsService:
             raise RuntimeError(f"Firestore query failed ({resp.status_code}): {resp.text[:200]}")
 
         events = []
-        stats = defaultdict(
-            lambda: {"pool_key": "", "created": 0, "completed": 0, "failover": 0, "failed": 0, "last_used_at": ""}
-        )
         for row in resp.json() or []:
             doc = row.get("document")
             if not doc:
                 continue
-            item = _from_firestore_doc(doc)
-            events.append(item)
-            pool_key = item.get("pool_key") or "default"
-            bucket = stats[pool_key]
-            bucket["pool_key"] = pool_key
-            outcome = item.get("outcome", "")
-            if outcome in ("created", "completed", "failover", "failed"):
-                bucket[outcome] += 1
-            created_at = item.get("created_at", "")
-            if created_at > bucket["last_used_at"]:
-                bucket["last_used_at"] = created_at
+            events.append(_from_firestore_doc(doc))
 
-        meta_by_runner = {}
-        for item in events:
-            rn = item.get("runner_name")
-            if not rn:
+        created_pool_by_runner = {}
+        for index, item in enumerate(events):
+            if item.get("outcome") != "created":
                 continue
-            entry = meta_by_runner.setdefault(rn, {"template": "", "repo": "", "app_key": ""})
-            if not entry["template"] and item.get("template"):
-                entry["template"] = item["template"]
-            if not entry["repo"] and item.get("repo"):
-                entry["repo"] = item["repo"]
-            if not entry["app_key"] and item.get("app_key"):
-                entry["app_key"] = item["app_key"]
+            runner_key = _runner_key(item, index)
+            created_pool_by_runner.setdefault(runner_key, item.get("pool_key") or "default")
 
-        for item in events:
-            rn = item.get("runner_name")
-            if rn and rn in meta_by_runner:
-                ref = meta_by_runner[rn]
-                if not item.get("template") and ref["template"]:
-                    item["template"] = ref["template"]
-                if not item.get("repo") and ref["repo"]:
-                    item["repo"] = ref["repo"]
-                if not item.get("app_key") and ref["app_key"]:
-                    item["app_key"] = ref["app_key"]
+        stats = defaultdict(
+            lambda: {"pool_key": "", "created": 0, "completed": 0, "failover": 0, "failed": 0, "last_used_at": ""}
+        )
+        seen_outcomes = set()
+        last_used_by_pool = {}
+        for index, item in enumerate(events):
+            outcome = item.get("outcome", "")
+            pool_key = item.get("pool_key") or "default"
+            runner_key = _runner_key(item, index)
+            created_at = item.get("created_at", "")
+            counted = False
+            if outcome in ("created", "completed", "failover", "failed"):
+                dedupe_key = (runner_key, outcome)
+                if dedupe_key not in seen_outcomes:
+                    seen_outcomes.add(dedupe_key)
+                    count_pool = created_pool_by_runner.get(runner_key) or pool_key
+                    bucket = stats[count_pool]
+                    bucket["pool_key"] = count_pool
+                    bucket[outcome] += 1
+                    counted = True
+            else:
+                bucket = stats[pool_key]
+                bucket["pool_key"] = pool_key
+                counted = True
+            if counted:
+                created_ts = _parse_timestamp(created_at)
+                current_ts = _parse_timestamp(last_used_by_pool.get(pool_key))
+                if created_ts is not None and (current_ts is None or created_ts > current_ts):
+                    last_used_by_pool[pool_key] = created_at
+
+        for pool_key, bucket in stats.items():
+            bucket["last_used_at"] = last_used_by_pool.get(pool_key, "")
+
+        grouped = {}
+        for index, item in enumerate(events):
+            runner_key = _runner_key(item, index)
+            entry = grouped.get(runner_key)
+            if entry is None:
+                entry = {
+                    "created_event": None,
+                    "completed_event": None,
+                    "failover_event": None,
+                    "failed_event": None,
+                    "first_event": item,
+                }
+                grouped[runner_key] = entry
+            outcome = item.get("outcome", "")
+            if outcome == "created":
+                entry["created_event"] = _earliest_event(entry["created_event"], item)
+            elif outcome == "completed":
+                entry["completed_event"] = _earliest_event(entry["completed_event"], item)
+            elif outcome == "failover":
+                entry["failover_event"] = _earliest_event(entry["failover_event"], item)
+            elif outcome == "failed":
+                entry["failed_event"] = _earliest_event(entry["failed_event"], item)
+
+        folded = []
+        for entry in grouped.values():
+            created_event = entry["created_event"]
+            completed_event = entry["completed_event"]
+            failover_event = entry["failover_event"]
+            failed_event = entry["failed_event"]
+            if completed_event is not None:
+                outcome = "completed"
+            elif failed_event is not None:
+                outcome = "failed"
+            elif failover_event is not None:
+                outcome = "failover"
+            elif created_event is not None:
+                outcome = "created"
+            else:
+                outcome = entry["first_event"].get("outcome", "")
+
+            base_event = (
+                created_event or failed_event or failover_event or completed_event or entry["first_event"]
+            )
+            pool_key = base_event.get("pool_key", "")
+            project_id = base_event.get("project_id", "")
+            zone = base_event.get("zone", "")
+            template = base_event.get("template", "")
+            repo = base_event.get("repo", "")
+            app_key = base_event.get("app_key", "")
+            runner_name = base_event.get("runner_name", "")
+            job_id = base_event.get("job_id")
+            run_id = base_event.get("run_id")
+            job_url = base_event.get("job_url", "")
+
+            if completed_event is not None:
+                zone = zone or completed_event.get("zone", "")
+                template = template or completed_event.get("template", "")
+                app_key = app_key or completed_event.get("app_key", "")
+                has_completed_identity = (
+                    completed_event.get("job_id") is not None
+                    or completed_event.get("run_id") is not None
+                    or bool(completed_event.get("job_url"))
+                )
+                if completed_event.get("repo"):
+                    repo = completed_event.get("repo")
+                elif has_completed_identity:
+                    repo = ""
+                job_id = completed_event.get("job_id")
+                run_id = completed_event.get("run_id")
+                job_url = completed_event.get("job_url") or ""
+            elif failed_event is not None:
+                zone = zone or failed_event.get("zone", "")
+                template = template or failed_event.get("template", "")
+                app_key = app_key or failed_event.get("app_key", "")
+                repo = failed_event.get("repo") or repo
+                failed_job_id = failed_event.get("job_id")
+                failed_run_id = failed_event.get("run_id")
+                job_id = failed_job_id if failed_job_id is not None else job_id
+                run_id = failed_run_id if failed_run_id is not None else run_id
+                job_url = sanitize_github_job_url(failed_event.get("job_url")) or sanitize_github_job_url(job_url)
+            elif failover_event is not None:
+                zone = zone or failover_event.get("zone", "")
+                template = template or failover_event.get("template", "")
+                app_key = app_key or failover_event.get("app_key", "")
+                repo = failover_event.get("repo") or repo
+                failover_job_id = failover_event.get("job_id")
+                failover_run_id = failover_event.get("run_id")
+                job_id = failover_job_id if failover_job_id is not None else job_id
+                run_id = failover_run_id if failover_run_id is not None else run_id
+                job_url = (
+                    sanitize_github_job_url(failover_event.get("job_url")) or sanitize_github_job_url(job_url)
+                )
+
+            if created_event is not None:
+                created_at = _valid_timestamp(created_event.get("created_at", ""))
+            elif completed_event is not None:
+                created_at = _valid_timestamp(completed_event.get("job_started_at", ""))
+            else:
+                created_at = _valid_timestamp(base_event.get("created_at", ""))
+            completed_at = (
+                _valid_timestamp(completed_event.get("created_at", "")) if completed_event is not None else ""
+            )
+
+            duration_seconds = None
+            if completed_event is not None:
+                if created_event is not None:
+                    duration_seconds = _seconds_between(
+                        created_event.get("created_at", ""), completed_event.get("created_at", "")
+                    )
+                else:
+                    duration_seconds = _seconds_between(
+                        completed_event.get("job_started_at", ""), completed_event.get("job_completed_at", "")
+                    )
+
+            reason = ""
+            if outcome == "failover" and failover_event is not None:
+                reason = failover_event.get("reason", "")
+            elif outcome == "failed" and failed_event is not None:
+                reason = failed_event.get("reason", "")
+
+            folded.append(
+                {
+                    "created_at": created_at,
+                    "completed_at": completed_at,
+                    "pool_key": pool_key,
+                    "project_id": project_id,
+                    "zone": zone,
+                    "template": template,
+                    "repo": repo,
+                    "app_key": app_key,
+                    "outcome": outcome,
+                    "reason": reason,
+                    "runner_name": runner_name,
+                    "job_id": job_id,
+                    "run_id": run_id,
+                    "job_url": sanitize_github_job_url(job_url),
+                    "duration_seconds": duration_seconds,
+                    "duration_text": _format_duration(duration_seconds),
+                }
+            )
+
+        folded.sort(key=lambda item: (_sort_time(item["created_at"]), _sort_time(item["completed_at"])), reverse=True)
 
         by_pool = sorted(stats.values(), key=lambda row: row["pool_key"])
-        return {"by_pool": by_pool, "recent": events[:limit]}
+        return {"by_pool": by_pool, "recent": folded[:limit]}
