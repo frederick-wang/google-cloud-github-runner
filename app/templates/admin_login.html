@@ -1,0 +1,29 @@
+<!DOCTYPE html>
+<html lang="en">
+
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <meta name="robots" content="noindex, nofollow">
+    <link rel="stylesheet" href="{{ url_for('static', filename='css/default.css') }}">
+    <title>Runner Pool</title>
+</head>
+
+<body>
+    <main class="container login-box">
+        <h1>Runner Pool</h1>
+        {% if locked %}
+        <div class="flash flash-warning">Set ADMIN_PASSWORD (distinct from GOOGLE_CLOUD_PROJECT)</div>
+        {% else %}
+        {% if error %}
+        <div class="flash flash-error">{{ error }}</div>
+        {% endif %}
+        <form method="post" action="{{ url_for('admin.login') }}" class="login-form">
+            <input type="password" name="password" placeholder="Password" autocomplete="current-password" required autofocus class="cell-input">
+            <button type="submit" class="btn-primary">Sign in</button>
+        </form>
+        {% endif %}
+    </main>
+</body>
+
+</html>

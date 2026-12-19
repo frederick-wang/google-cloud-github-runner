@@ -1,0 +1,225 @@
+<!DOCTYPE html>
+<html lang="en">
+
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <meta name="robots" content="noindex, nofollow">
+    <link rel="stylesheet" href="{{ url_for('static', filename='css/default.css') }}">
+    <title>Runner Pool</title>
+</head>
+
+<body class="admin-body">
+    <main class="container container-wide">
+        <header class="admin-header">
+            <h1>Runner Pool</h1>
+            <div class="admin-toolbar">
+                <span class="metric">Active {{ active_count }}</span>
+                <span class="metric">Pending {{ pending_count }}</span>
+                <form method="post" action="{{ url_for('admin.toggle_analytics') }}" class="inline-form">
+                    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+                    <button type="submit" class="btn-ghost {{ 'btn-active' if analytics_enabled else '' }}">
+                        Analytics: {{ 'On' if analytics_enabled else 'Off' }}
+                    </button>
+                </form>
+                <form method="post" action="{{ url_for('admin.trigger_reconcile') }}" class="inline-form">
+                    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+                    <button type="submit" class="btn-ghost">Reconcile</button>
+                </form>
+                <form method="post" action="{{ url_for('admin.logout') }}" class="inline-form">
+                    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+                    <button type="submit" class="btn-ghost">Sign out</button>
+                </form>
+            </div>
+        </header>
+
+        {% with messages = get_flashed_messages(with_categories=true) %}
+        {% if messages %}
+        <div class="flash-stack">
+            {% for category, msg in messages %}
+            <div class="flash flash-{{ category }}">{{ msg }}</div>
+            {% endfor %}
+        </div>
+        {% endif %}
+        {% endwith %}
+
+        <form method="post" action="{{ url_for('admin.save_pools') }}">
+            <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+            <table class="data-table">
+                <thead>
+                    <tr>
+                        <th>POOL</th>
+                        <th>PROJECT</th>
+                        <th>ZONES</th>
+                        <th class="num">CPU</th>
+                        <th class="num">SSD (GB)</th>
+                        <th>TEMPLATES</th>
+                        <th class="num">WEIGHT</th>
+                        <th>STATE</th>
+                        <th class="actions"></th>
+                    </tr>
+                </thead>
+                <tbody>
+                    {% for row in pool_rows %}
+                    <tr>
+                        <td class="mono">{{ row.pool.key }}</td>
+                        <td class="mono">{{ row.pool.project_id }}</td>
+                        <td>
+                            <input type="text" name="zones_{{ row.pool.key }}"
+                                value="{{ row.pool.zones | join(', ') }}" class="cell-input cell-zones">
+                        </td>
+                        <td class="num mono">{{ row.cpu_text }}</td>
+                        <td class="num mono">{{ row.ssd_text }}</td>
+                        <td>
+                            <input type="text" name="templates_{{ row.pool.key }}"
+                                value="{{ row.pool.allowed_templates | join(', ') }}"
+                                placeholder="*" class="cell-input cell-templates">
+                        </td>
+                        <td class="num">
+                            <input type="number" name="weight_{{ row.pool.key }}"
+                                value="{{ row.pool.weight }}" min="0" max="1000" class="cell-input cell-weight num">
+                        </td>
+                        <td><span class="pill {{ row.state_class }}">{{ row.state_label }}</span></td>
+                        <td class="actions">
+                            <button type="submit" formaction="{{ url_for('admin.check_pool', key=row.pool.key) }}"
+                                class="btn-link">Check</button>
+                            <button type="submit" formaction="{{ url_for('admin.toggle_pool', key=row.pool.key) }}"
+                                class="btn-link">{{ 'Resume' if (row.pool.archived or not row.pool.enabled) else 'Pause' }}</button>
+                            {% if is_persistent %}
+                            <button type="submit" formaction="{{ url_for('admin.remove_pool', key=row.pool.key) }}"
+                                class="btn-link btn-danger-link"
+                                onclick="return confirm('{{ 'Archive' if row.vm_count > 0 else 'Remove' }} pool {{ row.pool.key }}?')">
+                                {{ 'Archive' if row.vm_count > 0 else 'Remove' }}
+                            </button>
+                            {% endif %}
+                        </td>
+                    </tr>
+                    {% endfor %}
+                    {% if is_persistent %}
+                    <tr class="add-row">
+                        <td><input type="text" name="new_key" placeholder="key" class="cell-input cell-key"></td>
+                        <td><input type="text" name="new_project_id" placeholder="project-id" class="cell-input cell-project"></td>
+                        <td><input type="text" name="new_zones" placeholder="asia-east2-a, asia-east2-b" class="cell-input cell-zones"></td>
+                        <td class="num mono">—</td>
+                        <td class="num mono">—</td>
+                        <td><input type="text" name="new_templates" placeholder="*" class="cell-input cell-templates"></td>
+                        <td class="num"><input type="number" name="new_weight" value="50" min="0" max="1000" class="cell-input cell-weight num"></td>
+                        <td></td>
+                        <td class="actions"><button type="submit" class="btn-success btn-sm">Save</button></td>
+                    </tr>
+                    {% endif %}
+                </tbody>
+            </table>
+        </form>
+
+        <section class="panel-section">
+            <table class="data-table">
+                <thead>
+                    <tr>
+                        <th>INSTANCE</th>
+                        <th>POOL</th>
+                        <th>ZONE</th>
+                        <th>TEMPLATE</th>
+                        <th>REPO</th>
+                        <th>APP</th>
+                        <th>STATUS</th>
+                        <th class="num">AGE</th>
+                        <th class="actions"></th>
+                    </tr>
+                </thead>
+                <tbody>
+                    {% for vm in instances %}
+                    <tr>
+                        <td class="mono">{{ vm.name }}</td>
+                        <td class="mono">{{ vm.pool_key }}</td>
+                        <td class="mono">{{ vm.zone }}</td>
+                        <td class="mono">{{ vm.labels.get('gha-runner', '—') }}</td>
+                        <td class="mono">{{ vm.labels.get('gha-owner', '') }}{{ '/' if vm.labels.get('gha-owner') else '' }}{{ vm.labels.get('gha-repo', '—') }}</td>
+                        <td class="mono">{{ vm.labels.get('gha-app', 'default') }}</td>
+                        <td><span class="pill state-active">{{ vm.status }}</span></td>
+                        <td class="num mono">{{ vm.age }}</td>
+                        <td class="actions">
+                            <form method="post" action="{{ url_for('admin.delete_instance') }}" class="inline-form"
+                                onsubmit="return confirm('Terminate {{ vm.name }}?')">
+                                <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+                                <input type="hidden" name="pool_key" value="{{ vm.pool_key }}">
+                                <input type="hidden" name="zone" value="{{ vm.zone }}">
+                                <input type="hidden" name="instance_name" value="{{ vm.name }}">
+                                <button type="submit" class="btn-link btn-danger-link">Delete</button>
+                            </form>
+                        </td>
+                    </tr>
+                    {% else %}
+                    <tr>
+                        <td colspan="9" class="empty-row">No active instances</td>
+                    </tr>
+                    {% endfor %}
+                </tbody>
+            </table>
+        </section>
+
+        {% if analytics_enabled %}
+        <section class="panel-section">
+            {% if analytics_error %}
+            <div class="flash flash-error">{{ analytics_error }}</div>
+            {% elif analytics_summary %}
+            <table class="data-table">
+                <thead>
+                    <tr>
+                        <th>POOL</th>
+                        <th class="num">CREATED</th>
+                        <th class="num">COMPLETED</th>
+                        <th class="num">FAILOVER</th>
+                        <th class="num">FAILED</th>
+                        <th class="num">LAST USED</th>
+                    </tr>
+                </thead>
+                <tbody>
+                    {% for row in analytics_summary.by_pool %}
+                    <tr>
+                        <td class="mono">{{ row.pool_key }}</td>
+                        <td class="num mono">{{ row.created }}</td>
+                        <td class="num mono">{{ row.completed }}</td>
+                        <td class="num mono">{{ row.failover }}</td>
+                        <td class="num mono">{{ row.failed }}</td>
+                        <td class="num mono">{{ row.last_used_at[:19].replace('T', ' ') if row.last_used_at else '—' }}</td>
+                    </tr>
+                    {% else %}
+                    <tr><td colspan="6" class="empty-row">No recorded events</td></tr>
+                    {% endfor %}
+                </tbody>
+            </table>
+
+            <table class="data-table data-table-spaced">
+                <thead>
+                    <tr>
+                        <th>TIME</th>
+                        <th>POOL</th>
+                        <th>ZONE</th>
+                        <th>TEMPLATE</th>
+                        <th>REPO</th>
+                        <th>OUTCOME</th>
+                        <th>REASON</th>
+                    </tr>
+                </thead>
+                <tbody>
+                    {% for ev in analytics_summary.recent %}
+                    <tr>
+                        <td class="mono">{{ ev.created_at[:19].replace('T', ' ') if ev.created_at else '—' }}</td>
+                        <td class="mono">{{ ev.pool_key or '—' }}</td>
+                        <td class="mono">{{ ev.zone or '—' }}</td>
+                        <td class="mono">{{ ev.template or '—' }}</td>
+                        <td class="mono">{{ ev.repo or '—' }}</td>
+                        <td><span class="pill">{{ ev.outcome or '—' }}</span></td>
+                        <td class="mono">{{ ev.reason or '' }}</td>
+                    </tr>
+                    {% endfor %}
+                </tbody>
+            </table>
+            {% endif %}
+        </section>
+        {% endif %}
+    </main>
+</body>
+
+</html>

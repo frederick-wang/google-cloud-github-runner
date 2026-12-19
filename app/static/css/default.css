@@ -220,3 +220,265 @@ footer p {
     margin: 0;
     line-height: 1.5;
 }
+
+.admin-body {
+    max-width: 1240px;
+}
+
+.container-wide {
+    padding: 20px 24px;
+}
+
+.admin-header {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 16px;
+    border-bottom: 1px solid #21262d;
+    padding-bottom: 12px;
+    margin-bottom: 16px;
+}
+
+.admin-header h1 {
+    border-bottom: none;
+    padding-bottom: 0;
+    margin: 0;
+    font-size: 18px;
+}
+
+.admin-toolbar {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    flex-wrap: wrap;
+}
+
+.metric {
+    font-size: 13px;
+    color: #8b949e;
+    font-variant-numeric: tabular-nums;
+}
+
+.inline-form {
+    display: inline;
+    margin: 0;
+}
+
+.btn-ghost {
+    display: inline-block;
+    background-color: #21262d;
+    color: #e6edf3;
+    border: 1px solid #30363d;
+    border-radius: 6px;
+    padding: 5px 11px;
+    font-size: 13px;
+    font-weight: 500;
+    cursor: pointer;
+    text-decoration: none;
+}
+
+.btn-ghost:hover {
+    background-color: #30363d;
+    text-decoration: none;
+}
+
+.btn-active {
+    border-color: #2ea043;
+    color: #7ee787;
+}
+
+.btn-sm {
+    padding: 5px 12px;
+    font-size: 13px;
+    margin-right: 0;
+}
+
+.btn-link {
+    background: none;
+    border: none;
+    color: #58a6ff;
+    font-size: 12px;
+    padding: 2px 5px;
+    cursor: pointer;
+}
+
+.btn-link:hover {
+    text-decoration: underline;
+}
+
+.btn-danger-link {
+    color: #f85149;
+}
+
+.flash-stack {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    margin-bottom: 14px;
+}
+
+.flash {
+    padding: 8px 12px;
+    border-radius: 6px;
+    font-size: 13px;
+    font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+}
+
+.flash-success {
+    color: #7ee787;
+    background-color: rgba(46, 160, 67, 0.14);
+    border: 1px solid rgba(46, 160, 67, 0.35);
+}
+
+.flash-warning {
+    color: #f0b72f;
+    background-color: rgba(187, 128, 9, 0.14);
+    border: 1px solid rgba(187, 128, 9, 0.35);
+}
+
+.flash-error {
+    color: #ff7b72;
+    background-color: rgba(248, 81, 73, 0.14);
+    border: 1px solid rgba(248, 81, 73, 0.35);
+}
+
+.data-table {
+    width: 100%;
+    border-collapse: collapse;
+    font-size: 13px;
+}
+
+.data-table th {
+    text-align: left;
+    font-size: 11px;
+    font-weight: 600;
+    letter-spacing: 0.04em;
+    color: #8b949e;
+    padding: 8px 8px;
+    border-bottom: 1px solid #30363d;
+    white-space: nowrap;
+}
+
+.data-table td {
+    padding: 7px 8px;
+    border-bottom: 1px solid #21262d;
+    vertical-align: middle;
+}
+
+.data-table-spaced {
+    margin-top: 20px;
+}
+
+.panel-section {
+    margin-top: 24px;
+}
+
+.num {
+    text-align: right;
+    font-variant-numeric: tabular-nums;
+    white-space: nowrap;
+}
+
+.mono {
+    font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+    font-size: 12px;
+}
+
+.actions {
+    text-align: right;
+    white-space: nowrap;
+}
+
+.empty-row {
+    color: #7d8590;
+    text-align: center;
+    padding: 16px 8px;
+}
+
+.cell-input {
+    background-color: #0d1117;
+    border: 1px solid #30363d;
+    border-radius: 5px;
+    color: #e6edf3;
+    font-size: 12px;
+    padding: 4px 7px;
+    box-sizing: border-box;
+    font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+}
+
+.cell-input:focus {
+    outline: none;
+    border-color: #58a6ff;
+}
+
+.cell-key {
+    width: 78px;
+}
+
+.cell-project {
+    width: 195px;
+}
+
+.cell-zones {
+    width: 215px;
+}
+
+.cell-templates {
+    width: 130px;
+}
+
+.cell-weight {
+    width: 64px;
+}
+
+.pill {
+    display: inline-block;
+    padding: 2px 8px;
+    border-radius: 999px;
+    font-size: 11px;
+    font-weight: 500;
+    border: 1px solid #30363d;
+    color: #8b949e;
+    white-space: nowrap;
+}
+
+.state-active {
+    color: #7ee787;
+    border-color: rgba(46, 160, 67, 0.45);
+    background-color: rgba(46, 160, 67, 0.12);
+}
+
+.state-standby {
+    color: #79c0ff;
+    border-color: rgba(56, 139, 253, 0.45);
+    background-color: rgba(56, 139, 253, 0.12);
+}
+
+.state-cooldown {
+    color: #f0b72f;
+    border-color: rgba(187, 128, 9, 0.45);
+    background-color: rgba(187, 128, 9, 0.12);
+}
+
+.state-paused,
+.state-archived {
+    color: #8b949e;
+    border-color: #30363d;
+}
+
+.login-box {
+    max-width: 360px;
+    margin: 80px auto;
+}
+
+.login-form {
+    display: flex;
+    gap: 8px;
+    margin-top: 16px;
+}
+
+.login-form .cell-input {
+    flex: 1;
+    padding: 8px 10px;
+    font-size: 14px;
+}

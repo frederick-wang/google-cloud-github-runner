@@ -15,6 +15,7 @@ class TestAppFactory:
 
         blueprint_names = [bp.name for bp in app.blueprints.values()]
 
+        assert 'admin' in blueprint_names
         assert 'setup' in blueprint_names
         assert 'webhook' in blueprint_names
 
