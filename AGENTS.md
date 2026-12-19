@@ -1,96 +1,74 @@
 # AGENTS.md
 
-This file provides guidance to AI agents when working with code in this repository.
+Guidance for AI coding agents working in `google-cloud-github-runner` — a self-hosted GitHub Actions Runners manager that provisions ephemeral Google Compute Engine (GCE) VMs via a Flask app on Cloud Run.
 
-## System Architecture
+## Repository Layout
 
-This document provides a high-level overview of the `google-cloud-github-runner` system, a self-hosted GitHub Actions Runners manager to start ephemeral Google Compute Engine (GCE) instances to run the CI jobs. It manages the lifecycle of these runners, ensuring they are registered with GitHub and deleted after use.
+- `run.py`: Application entry point (`gunicorn run:app` in production, `Dockerfile` uses Python 3.14-alpine).
+- `app/`: Flask application (`create_app()` factory in `app/__init__.py`).
+  - `app/routes/webhook.py`: `POST /webhook` handler (`ping` and `workflow_job` events).
+  - `app/routes/setup.py`: `/setup` GitHub App Manifest setup routes (`/`, `/callback`, `/complete`, `/trigger-restart`) protected by HTTP Basic Auth (`SETUP_USERNAME` / `SETUP_PASSWORD`, defaulting to `cloud` / `GOOGLE_CLOUD_PROJECT`).
+  - `app/services/webhook_service.py`: Validates payloads and orchestrates runner creation (with GitHub registration rollback on GCE failure) and cleanup.
+  - `app/services/config_service.py`: Reads/writes GitHub App credentials via GCP Secret Manager on Cloud Run (`K_SERVICE` set) or local `.env` + `github-private-key.pem`.
+  - `app/services/github_service.py`: GitHub App manifest generation and OAuth manifest code exchange.
+  - `app/clients/gcloud_client.py`: Regional GCE instance template discovery, VM creation, and VM deletion.
+  - `app/clients/github_client.py`: GitHub App JWT/installation token auth, org runner group resolution (`GITHUB_RUNNER_GROUP`), JIT runner config generation, and runner deletion.
+  - `app/utils/security.py`: HMAC-SHA256 `X-Hub-Signature-256` webhook verification.
+  - `app/templates/`, `app/static/`: Jinja2 HTML templates (with minimal inline JS) and static assets.
+- `gcp/`: Terraform IaC (`>= 1.13.0`, Cloud Foundation Fabric modules) for Cloud Run, Compute Engine templates/images, Secret Manager (`github-app-id`, `github-installation-id`, `github-private-key`, `github-webhook-secret`), Cloud Build, Artifact Registry, VPC/Cloud NAT/Firewall, GCS, and IAM. Contains `gcp/startup/install.sh` and `*.template.*` files.
+- `tests/`: Pytest suite split into `tests/unit/`, `tests/integration/`, and shared `tests/conftest.py`.
+- `tools/`: Local developer/admin utilities (`gce.py`, `assign-iam-roles.sh`, `build-podman.sh`).
 
-## Components
+## Core Workflows & Invariants
 
-### 1. Flask Application (`app/`)
-The core logic resides in a Flask web application.
-- **Webhook Handler (`app/routes/webhook.py`)**: Receives `workflow_job` events from GitHub.
-- **Webhook Service (`app/services/webhook_service.py.py`)**: Orchestrates the runner creation process.
-- **GCloud Client (`app/clients/gcloud_client.py`)**: Interacts with Google Cloud APIs to create and delete instances.
-- **GitHub Client (`app/clients/github_client.py`)**: Interacts with GitHub APIs to generate single-use JIT runner configurations and manage runners.
+### Runner Lifecycle
+1. **`workflow_job.queued`**: Signature is verified, payload is validated, and job labels are scanned for the first `gcp-*` label or `dependabot` (case-insensitive).
+2. **Template lookup**: `GCloudClient.find_template()` replaces `.` with `-` and matches regional GCE instance templates against `^<prefix>-\d{14,}[a-z0-9]*$`.
+3. **JIT registration & VM creation**: `GitHubClient.generate_jit_config()` registers one ephemeral runner (org-scoped when `organization.login` is present, otherwise repo-scoped) using `instance_name` (`gcp-runner-<16-hex>` or `gcp-runner-dependabot-<16-hex>`). `GCloudClient.create_runner_instance()` boots the VM with `run.sh --jitconfig <quoted-config>`. If VM creation raises, `WebhookService` deletes the GitHub runner registration to prevent orphans.
+4. **`workflow_job.completed`**: `WebhookService` deletes the GCE instance by `workflow_job.runner_name` only when it starts with `gcp-runner-`.
 
-### 2. Google Cloud Infrastructure (`gcp/`)
-The infrastructure is managed via Terraform.
-- **Cloud Run**: Hosts the Python Flask application.
-- **Compute Engine**: Runs the ephemeral GitHub runners.
-- **Secret Manager**: Stores sensitive secrets (GitHub App private key, webhook secret).
-- **Cloud Build**: Builds the Docker image for the Flask app.
+### Guardrails
+- **Security**: Keep `debug=False`, use `shlex.quote` for startup script arguments, use `hmac.compare_digest` / `secrets.compare_digest` for secret comparisons, never log raw webhook payloads or secrets, and never commit `.env` or `*.pem` files.
+- **Scope (`CONTRIBUTING.md`)**: Keep changes small, focused, and simple — avoid unrelated refactors, reformatting, or new dependencies unless requested.
+- **Formatting (`.editorconfig`)**: LF line endings, UTF-8, no trailing whitespace, 4 spaces for `.py`/`.html`, 2 spaces for `.tf`/`.tfvars`/`.yml`/`.md`, tabs for `.sh`.
 
-## Workflows
+## Verification & Checks
 
-### Runner Creation Flow
-1. **Webhook**: GitHub sends a `workflow_job.queued` event to the Flask app.
-2. **Validation**: The app validates the webhook signature and checks if the job labels match a supported runner template.
-3. **JIT Config Generation**: The app requests a single-use JIT runner configuration from GitHub (this registers one ephemeral runner).
-4. **Instance Creation**: The app creates a GCE instance using a startup script that starts the GitHub runner agent (`run.sh --jitconfig`) with that configuration.
+Run the checks matching `.github/workflows/ci.yml` after making changes.
 
-### Runner Cleanup Flow
-- **Ephemeral Runners**: The runners are configured to be ephemeral (run once and terminate).
-- **GCE Deletion**: GitHub sends a `workflow_job.completed` event to the Flask app. The GCE instance with the runner ID is deleted.
-
-## Directory Structure
-
-- `app/`: Python source code for the Flask application.
-- `gcp/`: Terraform configuration for Google Cloud resources.
-- `tests/`: Pytest test suite.
-- `scripts/`: Utility scripts.
-
-## Technologies Used
-
-*   **Backend:** Python, Flask, Google Cloud SDK
-*   **Frontend:** HTML, Jinja, JavaScript
-
-## Python Coding Style
-
-Follow these coding style rules when writing Python code:
-
-*   **Linter:** Code must pass `flake8 --ignore=W292,W503 --max-line-length=127 --show-source --statistics *.py app/*.py app/routes/*.py app/services/*.py app/clients/*.py app/utils/*.py tests/*.py tests/integration/*.py tests/unit/*.py`
-*   **Line Length:** Maximum line length is 127 characters
-*   **Blank Lines:** No blank line should contain whitespace (trailing whitespace is not allowed)
-*   **End of File:** W292 is ignored (no blank line required at end of file)
-*   **Binary Operator:** W503 for line break before binary operator is ignored
-*   **Spaces:** Indent with spaces
-
-## Terraform Coding Style
-
-Follow these coding style rules when writing Terraform code:
-
-*   **Format:** Code must pass `terraform fmt -recursive -check -diff gcp`
-*   **Linter:** Code must pass `tflint --chdir gcp`
-*   **Security:** Code must pass `tfsec gcp`
-*   **Spaces:** Indent with spaces
-
-## Bash and Shell Script Coding Style
-
-Follow these coding style rules when writing Terraform code:
-
-*   **Linter:** Code must pass `shellcheck tools/*.sh && shellcheck gcp/*.sh && shellcheck gcp/startup/*.sh`
-*   **Tabs:** Indent with tabs
-
-## Testing
-
-Follow these guidelines when working with tests:
-
-*   **Test Framework:** Use pytest for all test cases
-*   **Test Location:** Write test cases in the `tests/` directory
-*   **Running Tests:** Always run tests after making changes using `python -m pytest tests/ -v`
-*   **Test Coverage:** When adding new features or modifying existing code, write corresponding test cases
-*   **Test Verification:** After writing test cases, run them to ensure they pass
-
-Example commands:
+### Python (3.14)
 ```bash
-# Run all tests
-python -m pytest tests/ -v
+# Install dependencies (if needed)
+pip install -r requirements.txt -r requirements-dev.txt
 
-# Run specific test file
-python -m pytest tests/test_api.py -v
+# Lint (max line length 127, W292 and W503 ignored)
+flake8 --ignore=W292,W503 --max-line-length=127 --show-source --statistics \
+  *.py app/*.py app/routes/*.py app/services/*.py app/clients/*.py app/utils/*.py \
+  tests/*.py tests/integration/*.py tests/unit/*.py
 
-# Run tests with coverage
-python -m pytest tests/ --cov
+# Run all tests (pytest.ini already enables -v and --cov=app)
+python -m pytest tests/
+
+# Run a targeted test suite or file
+python -m pytest tests/unit/test_routes_webhook.py
+python -m pytest tests/integration/
+```
+Add or update unit/integration tests in `tests/` for new behavior or bug fixes.
+
+### Terraform (`gcp/`)
+```bash
+terraform fmt -recursive -check -diff gcp
+terraform -chdir=gcp init -backend=false && terraform -chdir=gcp validate
+tflint --chdir gcp
+tfsec gcp
+```
+
+### Bash / Shell Scripts
+```bash
+shellcheck tools/*.sh && shellcheck gcp/*.sh && shellcheck gcp/startup/*.sh
+```
+
+### Docker
+```bash
+docker build -t google-cloud-github-runner .
 ```
