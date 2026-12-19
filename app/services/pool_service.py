@@ -70,6 +70,13 @@ class PoolConfig:
         if not isinstance(self.allowed_templates, list):
             raise ValueError("allowed_templates must be a list of strings")
 
+    def allows_template(self, template_name):
+        return (
+            not self.allowed_templates
+            or "*" in self.allowed_templates
+            or template_name in self.allowed_templates
+        )
+
     def to_dict(self):
         return {
             "key": self.key,
@@ -83,6 +90,8 @@ class PoolConfig:
 
     @classmethod
     def from_dict(cls, data):
+        raw_templates = [t.strip() for t in (data.get("allowed_templates") or []) if str(t).strip()]
+        allowed_templates = [] if "*" in raw_templates else raw_templates
         pool = cls(
             key=str(data.get("key", "")).strip().lower(),
             project_id=str(data.get("project_id", "")).strip(),
@@ -90,7 +99,7 @@ class PoolConfig:
             weight=int(data.get("weight", 100)),
             enabled=bool(data.get("enabled", True)),
             archived=bool(data.get("archived", False)),
-            allowed_templates=[t.strip() for t in (data.get("allowed_templates") or []) if str(t).strip()],
+            allowed_templates=allowed_templates,
         )
         pool.validate()
         return pool
@@ -171,7 +180,7 @@ def select_targets(pools, template_name, include_cooled_down=False, rng=None):
     rand = rng or random
     eligible = [
         p for p in pools
-        if p.enabled and not p.archived and (not p.allowed_templates or template_name in p.allowed_templates)
+        if p.enabled and not p.archived and p.allows_template(template_name)
     ]
 
     weighted = [p for p in eligible if p.weight > 0]
