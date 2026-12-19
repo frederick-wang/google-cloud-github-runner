@@ -453,7 +453,9 @@
                             <td class="num mono" data-label-key="col.completed" data-label="{{ t('col.completed') }}"><span class="ltr-token">{{ row.completed }}</span></td>
                             <td class="num mono" data-label-key="col.failover" data-label="{{ t('col.failover') }}"><span class="ltr-token">{{ row.failover }}</span></td>
                             <td class="num mono" data-label-key="col.failed" data-label="{{ t('col.failed') }}"><span class="ltr-token">{{ row.failed }}</span></td>
-                            <td class="num mono" data-label-key="col.last_used" data-label="{{ t('col.last_used') }}"><span class="ltr-token">{{ row.last_used_at[:19].replace('T', ' ') if row.last_used_at else '—' }}</span></td>
+                            <td class="num mono" data-label-key="col.last_used" data-label="{{ t('col.last_used') }}">
+                                {% if row.last_used_at %}<time class="ltr-token" datetime="{{ row.last_used_at }}" data-local-ts="{{ row.last_used_at }}">{{ row.last_used_at[:19].replace('T', ' ') }} UTC</time>{% else %}<span class="ltr-token">—</span>{% endif %}
+                            </td>
                         </tr>
                         {% endfor %}
                         {% else %}
@@ -484,7 +486,9 @@
                         {% set out_key = (ev.outcome or '') | lower %}
                         {% set out_known = out_key in outcome_classes %}
                         <tr>
-                            <td class="mono" data-label-key="col.time" data-label="{{ t('col.time') }}"><span class="ltr-token">{{ ev.created_at[:19].replace('T', ' ') if ev.created_at else '—' }}</span></td>
+                            <td class="mono" data-label-key="col.time" data-label="{{ t('col.time') }}">
+                                {% if ev.created_at %}<time class="ltr-token" datetime="{{ ev.created_at }}" data-local-ts="{{ ev.created_at }}">{{ ev.created_at[:19].replace('T', ' ') }} UTC</time>{% else %}<span class="ltr-token">—</span>{% endif %}
+                            </td>
                             <td class="mono" data-label-key="col.pool_short" data-label="{{ t('col.pool_short') }}"><span class="ltr-token">{{ ev.pool_key or '—' }}</span></td>
                             <td class="mono" data-label-key="col.zone" data-label="{{ t('col.zone') }}"><span class="ltr-token">{{ ev.zone or '—' }}</span></td>
                             <td class="mono" data-label-key="col.template" data-label="{{ t('col.template') }}"><span class="ltr-token">{{ ev.template or '—' }}</span></td>

@@ -681,6 +681,9 @@ class TestAdminPoolAndInstanceOperations:
                 recent_match = re.search(r'id="analytics-recent-tbody"[^>]*>(.*?)</tbody>', rendered, re.S)
                 assert recent_match and f">{done_txt}<" in recent_match.group(1)
                 assert f">{created_txt}<" in recent_match.group(1)
+                assert 'data-local-ts="2026-12-19T08:21:53Z"' in recent_match.group(1)
+                pool_stats_match = re.search(r'id="analytics-pool-tbody"[^>]*>(.*?)</tbody>', rendered, re.S)
+                assert pool_stats_match and 'data-local-ts="2026-12-19T08:21:53Z"' in pool_stats_match.group(1)
 
             # Verify server flash messages localize when admin_lang cookie is set.
             client.set_cookie("admin_lang", "zh")

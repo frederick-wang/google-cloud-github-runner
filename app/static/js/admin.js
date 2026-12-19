@@ -1136,6 +1136,46 @@
         }
     }
 
+    function pad2(n) {
+        return n < 10 ? "0" + n : String(n);
+    }
+
+    function formatLocalTimestamp(isoStr) {
+        if (!isoStr) return "—";
+        var raw = String(isoStr).trim();
+        if (!raw || raw === "—") return "—";
+        var norm = raw.replace(" ", "T");
+        if (/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?$/.test(norm)) {
+            norm += "Z";
+        }
+        var d = new Date(norm);
+        if (isNaN(d.getTime())) {
+            return raw.slice(0, 19).replace("T", " ");
+        }
+        return (
+            d.getFullYear() +
+            "-" +
+            pad2(d.getMonth() + 1) +
+            "-" +
+            pad2(d.getDate()) +
+            " " +
+            pad2(d.getHours()) +
+            ":" +
+            pad2(d.getMinutes()) +
+            ":" +
+            pad2(d.getSeconds())
+        );
+    }
+
+    function hydrateLocalTimestamps(scope) {
+        (scope || document).querySelectorAll("[data-local-ts]").forEach(function (el) {
+            var iso = el.getAttribute("data-local-ts");
+            if (iso) {
+                el.textContent = formatLocalTimestamp(iso);
+            }
+        });
+    }
+
     function makeCell(text, labelKey, classes) {
         var td = document.createElement("td");
         if (classes) td.className = classes;
@@ -1145,6 +1185,30 @@
         span.className = "ltr-token";
         span.textContent = text;
         td.appendChild(span);
+        return td;
+    }
+
+    function makeTimeCell(isoStr, labelKey, classes) {
+        var td = document.createElement("td");
+        if (classes) td.className = classes;
+        if (labelKey) {
+            td.setAttribute("data-label-key", labelKey);
+            td.setAttribute("data-label", t(labelKey));
+        }
+        var raw = isoStr ? String(isoStr).trim() : "";
+        if (raw && raw !== "—") {
+            var timeEl = document.createElement("time");
+            timeEl.className = "ltr-token";
+            timeEl.setAttribute("datetime", raw);
+            timeEl.setAttribute("data-local-ts", raw);
+            timeEl.textContent = formatLocalTimestamp(raw);
+            td.appendChild(timeEl);
+        } else {
+            var span = document.createElement("span");
+            span.className = "ltr-token";
+            span.textContent = "—";
+            td.appendChild(span);
+        }
         return td;
     }
 
@@ -1267,8 +1331,7 @@
                     tr.appendChild(makeCell(String(row.completed || 0), "col.completed", "num mono"));
                     tr.appendChild(makeCell(String(row.failover || 0), "col.failover", "num mono"));
                     tr.appendChild(makeCell(String(row.failed || 0), "col.failed", "num mono"));
-                    var ts = row.last_used_at ? row.last_used_at.slice(0, 19).replace("T", " ") : "—";
-                    tr.appendChild(makeCell(ts, "col.last_used", "num mono"));
+                    tr.appendChild(makeTimeCell(row.last_used_at, "col.last_used", "num mono"));
                     poolTbody.appendChild(tr);
                 });
             }
@@ -1290,8 +1353,7 @@
             } else {
                 recent.forEach(function (ev) {
                     var tr = document.createElement("tr");
-                    var ts = ev.created_at ? ev.created_at.slice(0, 19).replace("T", " ") : "—";
-                    tr.appendChild(makeCell(ts, "col.time", "mono"));
+                    tr.appendChild(makeTimeCell(ev.created_at, "col.time", "mono"));
                     tr.appendChild(makeCell(ev.pool_key || "—", "col.pool_short", "mono"));
                     tr.appendChild(makeCell(ev.zone || "—", "col.zone", "mono"));
                     tr.appendChild(makeCell(ev.template || "—", "col.template", "mono"));
@@ -1528,5 +1590,6 @@
         }
     });
 
+    hydrateLocalTimestamps(document);
     syncInitialLang();
 })();
