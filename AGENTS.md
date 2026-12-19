@@ -94,3 +94,17 @@ python -m pytest tests/test_api.py -v
 # Run tests with coverage
 python -m pytest tests/ --cov
 ```
+
+## Agent skills
+
+### Issue tracker
+
+GitHub Issues in this repository, managed with `gh`. See `docs/agents/issue-tracker.md`.
+
+### Triage labels
+
+Default GitHub triage labels for specs and tickets. See `docs/agents/triage-labels.md`.
+
+### Domain docs
+
+Single-context repository: root `GLOSSARY.md` and `docs/adr/`. See `docs/agents/domain.md`.
