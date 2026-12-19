@@ -770,3 +770,95 @@ class TestMultiPoolWebhookLifecycle:
         pending_after, _ = store.load_pending()
         assert [op["op_name"] for op in pending_after["inflight_ops"]] == ["op-still-running"]
         assert pending_after["queued_retries"] == []
+
+    @patch("app.services.webhook_service.build_github_client")
+    @patch("app.services.webhook_service.GCloudClient")
+    def test_reconcile_skips_unfinished_app_isolates_sweep_error_and_drops_unknown_app_key(
+        self, mock_gc_class, mock_build_gh, monkeypatch, tmp_path
+    ):
+        import json
+        import time
+
+        store = self._setup_two_pools(tmp_path)
+        monkeypatch.setenv(
+            "GITHUB_APPS_JSON",
+            json.dumps(
+                [
+                    {
+                        "key": "broken",
+                        "app_id": "1001",
+                        "installation_id": "5001",
+                        "private_key": "P1",
+                        "webhook_secret": "W1",
+                    },
+                    {
+                        "key": "healthy",
+                        "app_id": "1002",
+                        "installation_id": "5002",
+                        "private_key": "P2",
+                        "webhook_secret": "W2",
+                    },
+                    {
+                        "key": "unfinished",
+                        "app_id": "1003",
+                        "installation_id": "",
+                        "private_key": "P3",
+                        "webhook_secret": "W3",
+                    },
+                ]
+            ),
+        )
+        now = time.time()
+        store.save_pending(
+            {
+                "inflight_ops": [],
+                "queued_retries": [
+                    {
+                        "template_name": "gcp-mid",
+                        "repo": "deleted-org/repo",
+                        "org": None,
+                        "app_key": "deleted-app",
+                        "job_id": 999,
+                        "created_at": now,
+                    }
+                ],
+                "last_delivery_check_ts": now,
+                "last_full_sweep_ts": 0,
+            }
+        )
+
+        broken_gh = Mock()
+        broken_gh.list_runner_jobs_snapshot.side_effect = RuntimeError("GitHub 403 revoked")
+        healthy_gh = Mock()
+        healthy_gh.list_runner_jobs_snapshot.return_value = {
+            "queued": [
+                {
+                    "job_id": 888,
+                    "repo": "good-org/repo",
+                    "org": None,
+                    "labels": ["gcp-mid"],
+                    "template": "gcp-mid",
+                    "created_at": "2020-01-01T00:00:00Z",
+                }
+            ],
+            "in_progress_counts": {},
+        }
+
+        def _build(cfg):
+            assert cfg.key != "unfinished"  # Unfinished app must never be built/reconciled.
+            return broken_gh if cfg.key == "broken" else healthy_gh
+
+        mock_build_gh.side_effect = _build
+        mock_gc_class.return_value.list_runner_status_counts.return_value = ({}, {})
+
+        service = WebhookService(pool_store=store)
+        service._handle_queued_job = Mock(return_value="gcp-runner-p1-1111222233334444")
+
+        created = service.reconcile_queued_jobs(force_sweep=True)
+
+        # Healthy app succeeded despite broken app raising, and deleted-app retry was dropped (not sent to default).
+        assert created == ["gcp-runner-p1-1111222233334444"]
+        assert service._handle_queued_job.call_count == 1
+        assert service._handle_queued_job.call_args.kwargs["app_key"] == "healthy"
+        pending_after, _ = store.load_pending()
+        assert pending_after["queued_retries"] == []

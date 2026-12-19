@@ -393,8 +393,15 @@ class WebhookService:
 
             created = []
             now = time.time()
-            apps = load_github_apps()
-            gh_clients = {cfg.key: build_github_client(cfg) for cfg in apps}
+            if is_multi_app_configured():
+                ready_apps = [cfg for cfg in load_github_apps() if cfg.is_ready]
+                if not ready_apps:
+                    logger.info("No ready GitHub Apps (with installation_id) configured; skipping reconcile")
+                    return []
+                gh_clients = {cfg.key: build_github_client(cfg) for cfg in ready_apps}
+            else:
+                all_apps = load_github_apps()
+                gh_clients = {cfg.key: build_github_client(cfg) for cfg in all_apps}
             default_gh = gh_clients.get(self.app_key) or next(iter(gh_clients.values()))
 
             created.extend(self._process_pending_state(gh_clients, default_gh, now))
@@ -416,7 +423,10 @@ class WebhookService:
 
             if force_sweep or (now - last_sweep_ts >= FULL_SWEEP_INTERVAL_SECONDS):
                 for app_key, gh_client in gh_clients.items():
-                    created.extend(self._sweep_single_app(gh_client, app_key=app_key))
+                    try:
+                        created.extend(self._sweep_single_app(gh_client, app_key=app_key))
+                    except Exception as e:
+                        logger.error("Reconcile full sweep failed for app %s: %s", app_key, e)
                 self.pool_store.mutate_pending(lambda doc: doc.__setitem__("last_full_sweep_ts", now))
 
             return created
@@ -461,7 +471,11 @@ class WebhookService:
 
             # Definitively failed asynchronously on GCE: apply cooldown, clean up JIT, and re-queue if still queued.
             self._record_cooldown_if_capacity_error(status_info["error"], op["project_id"], op["zone"])
-            gh_client = gh_clients.get(op.get("app_key")) or default_gh
+            entry_app_key = op.get("app_key")
+            gh_client = gh_clients.get(entry_app_key) if entry_app_key else default_gh
+            if gh_client is None:
+                logger.warning("Skipping failed op cleanup for unknown app_key %r", entry_app_key)
+                continue
             scope = self._scope_for(op.get("org"), op.get("repo"))
             if scope and op.get("runner_id") is not None:
                 self._safe_delete_jit_runner(gh_client, op["runner_id"], scope, "reconcile-op")
@@ -491,7 +505,11 @@ class WebhookService:
             created_at = float(item.get("created_at") or 0.0)
             if created_at and (now - created_at) > STALE_PENDING_SECONDS:
                 continue
-            gh_client = gh_clients.get(item.get("app_key")) or default_gh
+            entry_app_key = item.get("app_key")
+            gh_client = gh_clients.get(entry_app_key) if entry_app_key else default_gh
+            if gh_client is None:
+                logger.warning("Dropping queued retry for unknown app_key %r", entry_app_key)
+                continue
             if item.get("repo") and item.get("job_id") is not None:
                 try:
                     status = gh_client.get_job_status(item["repo"], item["job_id"])

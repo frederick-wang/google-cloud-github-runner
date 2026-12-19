@@ -65,12 +65,14 @@ class AnalyticsService:
         return f"{FIRESTORE_API_BASE}/projects/{self.project_id}/databases/(default)/documents"
 
     def setup_command(self, service_account_email=None):
+        create_cmd = (
+            f"gcloud firestore databases describe --database='(default)' --project={self.project_id} "
+            f">/dev/null 2>&1 || gcloud firestore databases create --database='(default)' "
+            f"--project={self.project_id} --location={self.region} --type=firestore-native"
+        )
         cmds = [
             f"gcloud services enable firestore.googleapis.com --project={self.project_id}",
-            (
-                f"gcloud firestore databases create --project={self.project_id} "
-                f"--location={self.region} --type=firestore-native"
-            ),
+            f"({create_cmd})",
         ]
         if service_account_email:
             cmds.append(

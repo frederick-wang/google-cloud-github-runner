@@ -119,6 +119,7 @@
         var delay = immediate || warm ? 0 : 120;
 
         state.tipTimer = setTimeout(function () {
+            if (!target.isConnected) return;
             state.tipTarget = target;
             tooltipEl.textContent = text;
             tooltipEl.hidden = false;
@@ -204,8 +205,18 @@
     // --- Localized confirmation dialogs ---
 
     document.addEventListener("click", function (ev) {
-        var btn = ev.target.closest("button[data-confirm-en]");
+        var btn = ev.target.closest("button[type='submit']");
         if (!btn) return;
+        if (state.dirty && btn.id !== "save-pools-btn") {
+            var dirtyMsg = t(
+                "You have unsaved pool edits that will be lost. Continue?",
+                "当前有尚未保存的池子修改，继续操作会丢失这些修改，确认继续吗？"
+            );
+            if (!window.confirm(dirtyMsg)) {
+                ev.preventDefault();
+                return;
+            }
+        }
         var msg = btn.getAttribute("data-confirm-" + state.lang) || btn.getAttribute("data-confirm-en");
         if (msg && !window.confirm(msg)) {
             ev.preventDefault();
@@ -327,54 +338,82 @@
     var addDrawer = document.getElementById("add-pool-drawer");
     var newProjectInput = document.getElementById("new-project-input");
     var newZonesInput = document.getElementById("new-zones-input");
+    var newTemplatesInput = document.getElementById("new-templates-input");
     var snippet1 = document.getElementById("snippet-step1");
     var snippet2 = document.getElementById("snippet-step2");
+    var copyStep1Btn = document.getElementById("copy-step1-btn");
+    var copyStep2Btn = document.getElementById("copy-step2-btn");
     var preflightBtn = document.getElementById("preflight-btn");
     var preflightBox = document.getElementById("preflight-results");
 
-    function deriveRegionAndZone(zonesStr) {
-        var first = (zonesStr || "").split(",")[0].trim();
-        var parts = first.split("-");
-        if (parts.length >= 3) {
-            return {
-                region: parts.slice(0, -1).join("-"),
-                zoneSuffix: parts[parts.length - 1],
-            };
+    var PROJECT_ID_RE = /^[a-z][a-z0-9-]{4,28}[a-z0-9]$/;
+    var ZONE_RE = /^[a-z]+-[a-z]+\d+-[a-f]$/;
+
+    function parseValidZones(zonesStr) {
+        var items = (zonesStr || "").split(",").map(function (z) {
+            return z.trim();
+        }).filter(Boolean);
+        if (items.length === 0) return null;
+        var regions = {};
+        for (var i = 0; i < items.length; i += 1) {
+            if (!ZONE_RE.test(items[i])) return null;
+            var r = items[i].split("-").slice(0, -1).join("-");
+            regions[r] = true;
         }
-        return { region: cpRegion, zoneSuffix: "a" };
+        var keys = Object.keys(regions);
+        if (keys.length !== 1) return null;
+        return {
+            region: keys[0],
+            zoneSuffix: items[0].split("-").slice(-1)[0],
+            zones: items,
+        };
     }
 
     function updateOnboardingSnippets() {
-        var proj = (newProjectInput && newProjectInput.value.trim()) || "<worker-project-id>";
-        var derived = deriveRegionAndZone(newZonesInput ? newZonesInput.value : "");
+        var rawProj = newProjectInput ? newProjectInput.value.trim() : "";
+        var projValid = PROJECT_ID_RE.test(rawProj);
+        var parsedZones = parseValidZones(newZonesInput ? newZonesInput.value : "");
+        var valid = projValid && Boolean(parsedZones);
+
+        var proj = projValid ? rawProj : "<worker-project-id>";
+        var region = parsedZones ? parsedZones.region : cpRegion;
+        var zoneSuffix = parsedZones ? parsedZones.zoneSuffix : "a";
+
+        if (copyStep1Btn) copyStep1Btn.disabled = !valid;
+        if (copyStep2Btn) copyStep2Btn.disabled = !valid;
 
         if (snippet1) {
             snippet1.textContent = [
+                "# Run with worker project owner account:",
                 "gcloud services enable compute.googleapis.com iam.googleapis.com \\",
                 "  cloudresourcemanager.googleapis.com serviceusage.googleapis.com \\",
-                "  --project=" + proj,
-                "WORKER_NUM=$(gcloud projects describe " + proj + " --format='value(projectNumber)')",
-                "for SA in service-${WORKER_NUM}@compute-system.iam.gserviceaccount.com \\",
-                "          ${WORKER_NUM}@cloudservices.gserviceaccount.com \\",
-                "          " + cpSa + "; do",
-                "  gcloud projects add-iam-policy-binding " + cpProject + " \\",
-                "    --member=serviceAccount:${SA} --role=roles/compute.imageUser",
+                "  --project='" + proj + "'",
+                "WORKER_NUM=$(gcloud projects describe '" + proj + "' --format='value(projectNumber)')",
+                "",
+                "# Run with control-plane project owner account:",
+                "for SA in \"service-${WORKER_NUM}@compute-system.iam.gserviceaccount.com\" \\",
+                "          \"${WORKER_NUM}@cloudservices.gserviceaccount.com\" \\",
+                "          '" + cpSa + "'; do",
+                "  gcloud projects add-iam-policy-binding '" + cpProject + "' \\",
+                "    --member=\"serviceAccount:${SA}\" --role=roles/compute.imageUser",
                 "done",
             ].join("\n");
         }
 
         if (snippet2) {
+            var varFile = projValid ? proj + ".tfvars" : "<worker-project-id>.tfvars";
             snippet2.textContent = [
-                "cat <<'EOF' > gcp/worker/terraform.tfvars",
+                "cat <<'EOF' > 'gcp/worker/" + varFile + "'",
                 'project_id                          = "' + proj + '"',
-                'region                              = "' + derived.region + '"',
-                'zone                                = "' + derived.zoneSuffix + '"',
+                'region                              = "' + region + '"',
+                'zone                                = "' + zoneSuffix + '"',
                 'control_plane_service_account_email = "' + cpSa + '"',
                 'source_image_project_id             = "' + cpProject + '"',
                 "github_runners_max_run_duration     = 7200",
                 "EOF",
                 'GOOGLE_OAUTH_ACCESS_TOKEN="$(gcloud auth print-access-token)" terraform -chdir=gcp/worker init',
-                'GOOGLE_OAUTH_ACCESS_TOKEN="$(gcloud auth print-access-token)" terraform -chdir=gcp/worker apply',
+                "terraform -chdir=gcp/worker workspace select -or-create '" + proj + "'",
+                'GOOGLE_OAUTH_ACCESS_TOKEN="$(gcloud auth print-access-token)" terraform -chdir=gcp/worker apply -var-file=\'' + varFile + "'",
             ].join("\n");
         }
     }
@@ -420,8 +459,10 @@
             if (!item) return;
             var pill = document.createElement("span");
             pill.className = "pill " + (item.ok ? "state-active" : "state-error");
-            var prefix = t(labels[k].en, labels[k].zh);
-            pill.textContent = prefix + ": " + (item.ok ? "OK" : "FAIL") + " · " + (item.detail || "");
+            var suffix = ": " + (item.ok ? "OK" : "FAIL") + " · " + (item.detail || "");
+            pill.setAttribute("data-i18n-en", labels[k].en + suffix);
+            pill.setAttribute("data-i18n-zh", labels[k].zh + suffix);
+            pill.textContent = t(labels[k].en, labels[k].zh) + suffix;
             preflightBox.appendChild(pill);
         });
     }
@@ -430,6 +471,7 @@
         preflightBtn.addEventListener("click", function () {
             var proj = newProjectInput ? newProjectInput.value.trim() : "";
             var zones = newZonesInput ? newZonesInput.value.trim() : "";
+            var templates = newTemplatesInput ? newTemplatesInput.value.trim() : "";
             preflightBtn.disabled = true;
             if (preflightBox) {
                 preflightBox.textContent = t("Testing cross-project IAM & templates...", "正在检测跨项目 IAM、配额与模板...");
@@ -440,7 +482,7 @@
                     "Content-Type": "application/json",
                     "X-CSRF-Token": csrfToken,
                 },
-                body: JSON.stringify({ project_id: proj, zones: zones }),
+                body: JSON.stringify({ project_id: proj, zones: zones, allowed_templates: templates }),
             })
                 .then(function (r) {
                     return r.json();
@@ -479,12 +521,19 @@
         });
     }
 
+    function syncAppTargetField() {
+        if (!appTargetSelect || !appOrgField) return;
+        var isOrg = appTargetSelect.value === "org";
+        appOrgField.hidden = !isOrg;
+        if (appOrgInput) {
+            appOrgInput.required = isOrg;
+            if (!isOrg) appOrgInput.value = "";
+        }
+    }
+
     if (appTargetSelect && appOrgField) {
-        appTargetSelect.addEventListener("change", function () {
-            var isOrg = appTargetSelect.value === "org";
-            appOrgField.hidden = !isOrg;
-            if (appOrgInput) appOrgInput.required = isOrg;
-        });
+        appTargetSelect.addEventListener("change", syncAppTargetField);
+        syncAppTargetField();
     }
 
     if (addAppForm && manifestUrl) {
@@ -493,10 +542,11 @@
             if (addAppError) addAppError.textContent = "";
             if (appManifestBtn) appManifestBtn.disabled = true;
 
+            var targetType = appTargetSelect ? appTargetSelect.value : "org";
             var payload = {
                 app_key: appKeyInput ? appKeyInput.value.trim() : "",
-                target_type: appTargetSelect ? appTargetSelect.value : "org",
-                org_name: appOrgInput ? appOrgInput.value.trim() : "",
+                target_type: targetType,
+                org_name: targetType === "org" && appOrgInput ? appOrgInput.value.trim() : "",
             };
 
             fetch(manifestUrl, {
@@ -754,10 +804,17 @@
             analyticsText.textContent = data.analytics_enabled ? t("On", "开") : t("Off", "关");
         }
 
+        var canSyncInputs = !state.dirty && !isEditingAnyForm();
+        if (canSyncInputs && data.generation) {
+            var genInput = document.getElementById("pools-generation-input");
+            if (genInput) genInput.value = String(data.generation);
+        }
+
         (data.pools || []).forEach(function (pool) {
             var cpuCell = document.querySelector('[data-pool-cpu="' + pool.key + '"]');
             var ssdCell = document.querySelector('[data-pool-ssd="' + pool.key + '"]');
             var statePill = document.querySelector('[data-pool-state="' + pool.key + '"]');
+            var toggleBtn = document.querySelector('[data-pool-toggle="' + pool.key + '"]');
             var removeBtn = document.querySelector('[data-pool-remove="' + pool.key + '"]');
             if (cpuCell) cpuCell.textContent = pool.cpu_text;
             if (ssdCell) ssdCell.textContent = pool.ssd_text;
@@ -767,39 +824,122 @@
                 statePill.setAttribute("data-i18n-zh", pool.state_label_zh);
                 statePill.textContent = state.lang === "zh" ? pool.state_label_zh : pool.state_label_en;
             }
+            if (toggleBtn) {
+                var needsResume = Boolean(pool.archived || !pool.enabled);
+                toggleBtn.setAttribute("data-i18n-en", needsResume ? "Resume" : "Pause");
+                toggleBtn.setAttribute("data-i18n-zh", needsResume ? "恢复" : "暂停");
+                toggleBtn.setAttribute(
+                    "data-tip-en",
+                    needsResume
+                        ? "Re-enable dispatching new jobs to " + pool.key
+                        : "Pause new dispatches to " + pool.key + " without interrupting running VMs"
+                );
+                toggleBtn.setAttribute(
+                    "data-tip-zh",
+                    needsResume
+                        ? "恢复向 " + pool.key + " 分配新作业"
+                        : "暂停向 " + pool.key + " 派发新作业，运行中 VM 不受影响"
+                );
+                toggleBtn.textContent = needsResume ? t("Resume", "恢复") : t("Pause", "暂停");
+            }
             if (removeBtn) {
                 var archiving = pool.vm_count > 0;
                 removeBtn.setAttribute("data-i18n-en", archiving ? "Archive" : "Remove");
                 removeBtn.setAttribute("data-i18n-zh", archiving ? "归档" : "移除");
                 removeBtn.setAttribute("data-confirm-en", (archiving ? "Archive" : "Remove") + " pool " + pool.key + "?");
                 removeBtn.setAttribute("data-confirm-zh", (archiving ? "归档" : "移除") + "池 " + pool.key + "？");
+                removeBtn.setAttribute(
+                    "data-tip-en",
+                    archiving
+                        ? "Archive pool while active VMs finish draining (stops new jobs)"
+                        : "Remove idle pool from configuration"
+                );
+                removeBtn.setAttribute(
+                    "data-tip-zh",
+                    archiving
+                        ? "归档工作池并等待运行中 VM 排空，不再分配新作业"
+                        : "从配置中移除空闲工作池"
+                );
                 removeBtn.textContent = archiving ? t("Archive", "归档") : t("Remove", "移除");
+            }
+            if (canSyncInputs && poolsForm) {
+                var zIn = poolsForm.querySelector('input[name="zones_' + pool.key + '"]');
+                var tIn = poolsForm.querySelector('input[name="templates_' + pool.key + '"]');
+                var wIn = poolsForm.querySelector('input[name="weight_' + pool.key + '"]');
+                var zVal = (pool.zones || []).join(", ");
+                var tVal = (pool.allowed_templates || []).join(", ");
+                var wVal = String(pool.weight);
+                if (zIn) {
+                    zIn.value = zVal;
+                    zIn.setAttribute("data-initial", zVal);
+                }
+                if (tIn) {
+                    tIn.value = tVal;
+                    tIn.setAttribute("data-initial", tVal);
+                }
+                if (wIn) {
+                    wIn.value = wVal;
+                    wIn.setAttribute("data-initial", wVal);
+                }
             }
         });
 
         renderInstances(data.instances || []);
         renderAnalytics(data);
+        if (state.tipTarget && !state.tipTarget.isConnected) {
+            hideTooltip();
+        }
 
         state.lastSyncMs = Date.now();
         updateSyncAgeLabel();
     }
 
-    function isEditingPoolInput() {
+    function isEditingAnyForm() {
         var active = document.activeElement;
-        return Boolean(active && poolsForm && poolsForm.contains(active) && active.tagName === "INPUT");
+        if (!active || (active.tagName !== "INPUT" && active.tagName !== "SELECT" && active.tagName !== "TEXTAREA")) {
+            return false;
+        }
+        return Boolean(
+            (poolsForm && poolsForm.contains(active)) ||
+            (addDrawer && addDrawer.contains(active)) ||
+            (addAppDrawer && addAppDrawer.contains(active))
+        );
+    }
+
+    function markSessionExpired() {
+        state.autoRefresh = false;
+        if (autoToggleBtn) {
+            autoToggleBtn.classList.remove("btn-active");
+            autoToggleBtn.classList.add("state-error");
+        }
+        var lbl = document.getElementById("auto-refresh-label");
+        if (lbl) {
+            lbl.setAttribute("data-i18n-en", "Session expired");
+            lbl.setAttribute("data-i18n-zh", "登录已过期");
+            lbl.textContent = t("Session expired", "登录已过期");
+        }
+        if (syncAgeEl) {
+            syncAgeEl.textContent = t("Sign in again to resume", "请重新登录");
+        }
     }
 
     function refreshNow(force) {
         if (!stateUrl || state.refreshInFlight) return;
-        if (!force && (document.hidden || state.dirty || isEditingPoolInput())) return;
+        if (!force && (document.hidden || state.dirty || isEditingAnyForm())) return;
 
         state.refreshInFlight = true;
         if (manualRefreshBtn) manualRefreshBtn.classList.add("is-spinning");
 
-        fetch(stateUrl, { headers: { Accept: "application/json" } })
+        var url = force ? stateUrl + (stateUrl.indexOf("?") === -1 ? "?force=1" : "&force=1") : stateUrl;
+        var controller = typeof AbortController === "function" ? new AbortController() : null;
+        var timeoutId = controller ? setTimeout(function () { controller.abort(); }, 15000) : null;
+        var opts = { headers: { Accept: "application/json" } };
+        if (controller) opts.signal = controller.signal;
+
+        fetch(url, opts)
             .then(function (r) {
                 if (r.status === 401 || r.status === 403) {
-                    state.autoRefresh = false;
+                    markSessionExpired();
                     return null;
                 }
                 return r.json();
@@ -808,13 +948,21 @@
                 if (data) applyStateSnapshot(data);
             })
             .catch(function () {
-                // Keep existing view on transient network hiccup.
+                // Keep existing view on transient network hiccup or timeout.
             })
             .finally(function () {
+                if (timeoutId) clearTimeout(timeoutId);
                 state.refreshInFlight = false;
                 if (manualRefreshBtn) manualRefreshBtn.classList.remove("is-spinning");
             });
     }
+
+    window.addEventListener("beforeunload", function (ev) {
+        if (state.dirty) {
+            ev.preventDefault();
+            ev.returnValue = "";
+        }
+    });
 
     if (autoToggleBtn) {
         autoToggleBtn.addEventListener("click", function () {

@@ -25,7 +25,7 @@
         </div>
         {% else %}
         {% if error %}
-        <div class="flash flash-error">{{ error }}</div>
+        <div class="flash flash-error" data-i18n-en="{{ error_en or error }}" data-i18n-zh="{{ error_zh or error }}">{{ error }}</div>
         {% endif %}
         <form method="post" action="{{ url_for('admin.login') }}" class="login-form">
             <input type="password" name="password"

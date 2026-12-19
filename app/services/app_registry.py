@@ -14,6 +14,7 @@ import time
 
 from app.clients.gcloud_client import GCloudClient
 from app.clients.github_client import GitHubClient
+from app.services.pool_service import PoolStore, PoolStoreConflictError
 
 logger = logging.getLogger(__name__)
 
@@ -21,9 +22,20 @@ _APP_KEY_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{0,31}$")
 SECRET_MANAGER_API_BASE = "https://secretmanager.googleapis.com/v1"
 SECRET_MANAGER_TIMEOUT = 15
 APPS_CACHE_TTL = 60.0
+APPS_META_OBJECT = "apps_meta.json"
+APPS_LOCK_TTL_SECONDS = 30.0
 
 _apps_cache_lock = threading.Lock()
-_apps_cache = {"key": None, "expires_at": 0.0, "apps": None}
+_apps_write_lock = threading.Lock()
+_apps_cache = {"key": None, "expires_at": 0.0, "apps": None, "version": None, "epoch": 0}
+
+
+class SecretManagerAccessError(RuntimeError):
+    """Raised when reading or writing Secret Manager fails."""
+
+    def __init__(self, status_code, message):
+        self.status_code = status_code
+        super().__init__(message)
 
 
 @dataclass(frozen=True)
@@ -38,8 +50,17 @@ class GitHubAppConfig:
     webhook_secret: str = ""
     runner_group: str = ""
 
+    @property
+    def is_ready(self):
+        return bool(
+            self.app_id
+            and self.installation_id
+            and (self.private_key or self.private_key_path)
+            and self.webhook_secret
+        )
+
     def to_secret_dict(self):
-        return {
+        entry = {
             "key": self.key,
             "app_id": self.app_id,
             "installation_id": self.installation_id,
@@ -47,6 +68,9 @@ class GitHubAppConfig:
             "webhook_secret": self.webhook_secret,
             "runner_group": self.runner_group,
         }
+        if self.private_key_path:
+            entry["private_key_path"] = self.private_key_path
+        return entry
 
 
 def invalidate_apps_cache():
@@ -55,6 +79,8 @@ def invalidate_apps_cache():
         _apps_cache["key"] = None
         _apps_cache["expires_at"] = 0.0
         _apps_cache["apps"] = None
+        _apps_cache["version"] = None
+        _apps_cache["epoch"] += 1
 
 
 def _secret_manager_target():
@@ -106,15 +132,47 @@ def _parse_apps_json(raw):
     return apps
 
 
-def _read_apps_from_secret_manager(project_id, secret_name):
+def _read_apps_meta(store):
+    if not store.is_persistent:
+        return None, "0"
+    if store.bucket:
+        return store._gcs_read_json(APPS_META_OBJECT)
+    os.makedirs(store.local_path, exist_ok=True)
+    return store._local_read_json(os.path.join(store.local_path, APPS_META_OBJECT))
+
+
+def _write_apps_meta(store, doc, expected_generation):
+    if not store.is_persistent:
+        return "0"
+    if store.bucket:
+        return store._gcs_write_json(APPS_META_OBJECT, doc, expected_generation=expected_generation)
+    os.makedirs(store.local_path, exist_ok=True)
+    return store._local_write_json(
+        os.path.join(store.local_path, APPS_META_OBJECT),
+        doc,
+        expected_generation=expected_generation,
+    )
+
+
+def _read_apps_from_secret_manager(project_id, secret_name, version="latest"):
     session = GCloudClient._get_session()
-    url = f"{SECRET_MANAGER_API_BASE}/projects/{project_id}/secrets/{secret_name}/versions/latest:access"
+    ver = str(version or "latest").strip() or "latest"
+    url = f"{SECRET_MANAGER_API_BASE}/projects/{project_id}/secrets/{secret_name}/versions/{ver}:access"
     resp = session.request("GET", url, timeout=SECRET_MANAGER_TIMEOUT)
     if resp.status_code >= 400:
-        raise RuntimeError(f"Secret Manager access failed ({resp.status_code}): {resp.text[:200]}")
+        raise SecretManagerAccessError(resp.status_code, f"Secret Manager access failed (HTTP {resp.status_code})")
     payload = resp.json().get("payload") or {}
     raw = base64.b64decode(payload.get("data", "")).decode("utf-8")
     return _parse_apps_json(raw)
+
+
+def _extract_version_id(resp_json):
+    name = str((resp_json or {}).get("name") or "")
+    if "/versions/" in name:
+        ver = name.rsplit("/versions/", 1)[-1].strip()
+        if ver.isdigit():
+            return ver
+    return ""
 
 
 def load_github_apps(bypass_cache=False):
@@ -123,19 +181,40 @@ def load_github_apps(bypass_cache=False):
     if project_id and secret_name:
         cache_key = (project_id, secret_name)
         now = time.monotonic()
-        if not bypass_cache:
-            with _apps_cache_lock:
-                if _apps_cache["key"] == cache_key and _apps_cache["expires_at"] > now and _apps_cache["apps"]:
-                    return list(_apps_cache["apps"])
+        with _apps_cache_lock:
+            start_epoch = _apps_cache["epoch"]
+            if (
+                not bypass_cache
+                and _apps_cache["key"] == cache_key
+                and _apps_cache["expires_at"] > now
+                and _apps_cache["apps"]
+            ):
+                return list(_apps_cache["apps"])
+
+        version = "latest"
         try:
-            apps = _read_apps_from_secret_manager(project_id, secret_name)
+            store = PoolStore()
+            if store.is_persistent:
+                meta, _ = _read_apps_meta(store)
+                if isinstance(meta, dict) and str(meta.get("secret_version") or "").isdigit():
+                    version = str(meta["secret_version"])
+        except Exception:
+            version = "latest"
+
+        try:
+            apps = _read_apps_from_secret_manager(project_id, secret_name, version=version)
             with _apps_cache_lock:
-                _apps_cache["key"] = cache_key
-                _apps_cache["expires_at"] = now + APPS_CACHE_TTL
-                _apps_cache["apps"] = list(apps)
+                if _apps_cache["epoch"] == start_epoch:
+                    _apps_cache["key"] = cache_key
+                    _apps_cache["expires_at"] = time.monotonic() + APPS_CACHE_TTL
+                    _apps_cache["apps"] = list(apps)
+                    _apps_cache["version"] = version
             return apps
         except Exception as e:
-            logger.warning("Falling back to env GITHUB_APPS_JSON after Secret Manager read error: %s", e)
+            logger.warning("Falling back to cached/env GitHub Apps after Secret Manager read error: %s", e)
+            with _apps_cache_lock:
+                if _apps_cache["key"] == cache_key and _apps_cache["apps"]:
+                    return list(_apps_cache["apps"])
 
     raw = (os.environ.get("GITHUB_APPS_JSON") or "").strip()
     if not raw:
@@ -154,23 +233,111 @@ def load_github_apps(bypass_cache=False):
     return _parse_apps_json(raw)
 
 
-def upsert_github_app_in_secret(app_entry):
-    """Append or update one GitHub App entry in Secret Manager GITHUB_APPS_SECRET and refresh cache."""
+def _mutate_apps_secret(mutator_fn):
+    """
+    Serialize read-modify-write against Secret Manager using an optional GCS generation lease
+    (apps_meta.json) and exact numeric version reads so concurrent writers cannot clobber each
+    other and transient read errors never overwrite the secret with stale env fallback.
+    """
     project_id, secret_name = _secret_manager_target()
     if not (project_id and secret_name):
         raise RuntimeError("Set GITHUB_APPS_SECRET and GOOGLE_CLOUD_PROJECT to manage GitHub Apps from /admin")
 
+    with _apps_write_lock:
+        return _mutate_apps_secret_locked(project_id, secret_name, mutator_fn)
+
+
+def _mutate_apps_secret_locked(project_id, secret_name, mutator_fn):
+    store = PoolStore()
+    lock_gen = None
+    prev_version = "latest"
+
+    if store.is_persistent:
+        for attempt in range(3):
+            meta, gen = _read_apps_meta(store)
+            meta = meta if isinstance(meta, dict) else {}
+            now_ts = time.time()
+            if float(meta.get("lock_until") or 0) > now_ts:
+                if attempt == 2:
+                    raise RuntimeError("Another GitHub App update is in progress; retry shortly")
+                time.sleep(0.1 * (attempt + 1))
+                continue
+            prev_version = str(meta.get("secret_version") or "latest")
+            try:
+                lock_gen = _write_apps_meta(
+                    store,
+                    {
+                        "secret_version": prev_version if prev_version.isdigit() else "",
+                        "lock_until": now_ts + APPS_LOCK_TTL_SECONDS,
+                    },
+                    expected_generation=gen,
+                )
+                break
+            except PoolStoreConflictError:
+                if attempt == 2:
+                    raise RuntimeError("Concurrent GitHub App update conflict; retry shortly")
+                time.sleep(0.05 * (attempt + 1))
+
+    new_version = prev_version
+    try:
+        try:
+            existing = _read_apps_from_secret_manager(project_id, secret_name, version=prev_version)
+        except SecretManagerAccessError as e:
+            if e.status_code == 404:
+                raw_env = (os.environ.get("GITHUB_APPS_JSON") or "").strip()
+                existing = _parse_apps_json(raw_env) if raw_env else []
+            else:
+                raise
+
+        updated_dicts = mutator_fn(existing)
+        serialized = json.dumps(updated_dicts, separators=(",", ":"))
+        validated = _parse_apps_json(serialized)
+
+        session = GCloudClient._get_session()
+        url = f"{SECRET_MANAGER_API_BASE}/projects/{project_id}/secrets/{secret_name}:addVersion"
+        encoded = base64.b64encode(serialized.encode("utf-8")).decode("ascii")
+        resp = session.request("POST", url, json={"payload": {"data": encoded}}, timeout=SECRET_MANAGER_TIMEOUT)
+        if resp.status_code >= 400:
+            raise SecretManagerAccessError(resp.status_code, f"Secret Manager addVersion failed (HTTP {resp.status_code})")
+
+        parsed_ver = _extract_version_id(resp.json())
+        if parsed_ver:
+            new_version = parsed_ver
+
+        with _apps_cache_lock:
+            _apps_cache["key"] = (project_id, secret_name)
+            _apps_cache["expires_at"] = time.monotonic() + APPS_CACHE_TTL
+            _apps_cache["apps"] = list(validated)
+            _apps_cache["version"] = new_version
+            _apps_cache["epoch"] += 1
+
+        return validated
+    finally:
+        if store.is_persistent and lock_gen is not None:
+            try:
+                _write_apps_meta(
+                    store,
+                    {"secret_version": new_version if str(new_version).isdigit() else "", "lock_until": 0},
+                    expected_generation=lock_gen,
+                )
+            except Exception as e:
+                logger.warning("Failed to release apps_meta.json lease: %s", e)
+
+
+def upsert_github_app_in_secret(app_entry, create_only=False):
+    """Append or update one GitHub App entry in Secret Manager GITHUB_APPS_SECRET and refresh cache."""
     key = str(app_entry.get("key") or "").strip()
     if not _APP_KEY_RE.match(key):
         raise ValueError(f"Invalid GitHub App key: {key!r}")
 
-    existing = load_github_apps(bypass_cache=True)
-    merged = []
-    replaced = False
-    for cfg in existing:
-        if cfg.key == key:
-            merged.append(
-                {
+    def _apply(existing):
+        merged = []
+        replaced = False
+        for cfg in existing:
+            if cfg.key == key:
+                if create_only:
+                    raise ValueError(f"App key '{key}' already exists")
+                updated_item = {
                     "key": key,
                     "app_id": str(app_entry.get("app_id", cfg.app_id) or "").strip(),
                     "installation_id": str(app_entry.get("installation_id", cfg.installation_id) or "").strip(),
@@ -178,14 +345,16 @@ def upsert_github_app_in_secret(app_entry):
                     "webhook_secret": str(app_entry.get("webhook_secret", cfg.webhook_secret) or "").strip(),
                     "runner_group": str(app_entry.get("runner_group", cfg.runner_group) or "").strip(),
                 }
-            )
-            replaced = True
-        else:
-            merged.append(cfg.to_secret_dict())
+                pk_path = str(app_entry.get("private_key_path", cfg.private_key_path) or "").strip()
+                if pk_path:
+                    updated_item["private_key_path"] = pk_path
+                merged.append(updated_item)
+                replaced = True
+            else:
+                merged.append(cfg.to_secret_dict())
 
-    if not replaced:
-        merged.append(
-            {
+        if not replaced:
+            new_item = {
                 "key": key,
                 "app_id": str(app_entry.get("app_id") or "").strip(),
                 "installation_id": str(app_entry.get("installation_id") or "").strip(),
@@ -193,53 +362,26 @@ def upsert_github_app_in_secret(app_entry):
                 "webhook_secret": str(app_entry.get("webhook_secret") or "").strip(),
                 "runner_group": str(app_entry.get("runner_group") or "").strip(),
             }
-        )
+            pk_path = str(app_entry.get("private_key_path") or "").strip()
+            if pk_path:
+                new_item["private_key_path"] = pk_path
+            merged.append(new_item)
+        return merged
 
-    serialized = json.dumps(merged, separators=(",", ":"))
-    validated = _parse_apps_json(serialized)
-
-    session = GCloudClient._get_session()
-    url = f"{SECRET_MANAGER_API_BASE}/projects/{project_id}/secrets/{secret_name}:addVersion"
-    encoded = base64.b64encode(serialized.encode("utf-8")).decode("ascii")
-    resp = session.request("POST", url, json={"payload": {"data": encoded}}, timeout=SECRET_MANAGER_TIMEOUT)
-    if resp.status_code >= 400:
-        raise RuntimeError(f"Secret Manager addVersion failed ({resp.status_code}): {resp.text[:200]}")
-
-    with _apps_cache_lock:
-        _apps_cache["key"] = (project_id, secret_name)
-        _apps_cache["expires_at"] = time.monotonic() + APPS_CACHE_TTL
-        _apps_cache["apps"] = list(validated)
-    return validated
+    return _mutate_apps_secret(_apply)
 
 
 def remove_github_app_from_secret(app_key):
     """Remove a GitHub App entry from Secret Manager (refusing to remove the last remaining App)."""
-    project_id, secret_name = _secret_manager_target()
-    if not (project_id and secret_name):
-        raise RuntimeError("Set GITHUB_APPS_SECRET and GOOGLE_CLOUD_PROJECT to manage GitHub Apps from /admin")
+    def _apply(existing):
+        remaining = [cfg.to_secret_dict() for cfg in existing if cfg.key != app_key]
+        if len(remaining) == len(existing):
+            raise KeyError(f"GitHub App '{app_key}' not found")
+        if not remaining:
+            raise ValueError("Cannot remove the last remaining GitHub App")
+        return remaining
 
-    existing = load_github_apps(bypass_cache=True)
-    remaining = [cfg.to_secret_dict() for cfg in existing if cfg.key != app_key]
-    if len(remaining) == len(existing):
-        raise KeyError(f"GitHub App '{app_key}' not found")
-    if not remaining:
-        raise ValueError("Cannot remove the last remaining GitHub App")
-
-    serialized = json.dumps(remaining, separators=(",", ":"))
-    validated = _parse_apps_json(serialized)
-
-    session = GCloudClient._get_session()
-    url = f"{SECRET_MANAGER_API_BASE}/projects/{project_id}/secrets/{secret_name}:addVersion"
-    encoded = base64.b64encode(serialized.encode("utf-8")).decode("ascii")
-    resp = session.request("POST", url, json={"payload": {"data": encoded}}, timeout=SECRET_MANAGER_TIMEOUT)
-    if resp.status_code >= 400:
-        raise RuntimeError(f"Secret Manager addVersion failed ({resp.status_code}): {resp.text[:200]}")
-
-    with _apps_cache_lock:
-        _apps_cache["key"] = (project_id, secret_name)
-        _apps_cache["expires_at"] = time.monotonic() + APPS_CACHE_TTL
-        _apps_cache["apps"] = list(validated)
-    return validated
+    return _mutate_apps_secret(_apply)
 
 
 def list_public_apps_metadata(base_url=""):
@@ -261,7 +403,7 @@ def list_public_apps_metadata(base_url=""):
                 "installation_id": cfg.installation_id,
                 "runner_group": cfg.runner_group,
                 "webhook_url": f"{clean_base}{webhook_path}" if clean_base else webhook_path,
-                "ready": bool(cfg.app_id and cfg.installation_id and (cfg.private_key or cfg.private_key_path)),
+                "ready": cfg.is_ready,
                 "manage_url": manage_url,
             }
         )
@@ -290,14 +432,13 @@ def resolve_app_for_webhook(payload_body, signature_header, app_key_hint=None, t
     Authenticate an incoming GitHub webhook and return the matching GitHubAppConfig.
 
     If app_key_hint is provided (from /webhook/<app_key>), only that App's secret is accepted.
-    Otherwise X-GitHub-Hook-Installation-Target-ID is used strictly as a lookup hint before
-    verifying the HMAC signature against candidate Apps.
+    Incomplete Apps without installation_id are excluded from webhook dispatch.
     """
-    apps = load_github_apps()
+    apps = [a for a in load_github_apps() if a.webhook_secret and (a.installation_id or not is_multi_app_configured())]
     if app_key_hint is not None:
         candidates = [a for a in apps if a.key == app_key_hint]
         if not candidates:
-            logger.warning("Unknown GitHub App key in webhook path: %s", app_key_hint)
+            logger.warning("Unknown or unfinished GitHub App key in webhook path: %s", app_key_hint)
             return None
         return candidates[0] if verify_signature_with_secret(
             payload_body, signature_header, candidates[0].webhook_secret

@@ -10,6 +10,7 @@ import re
 import secrets
 import threading
 import time
+from urllib.parse import urlparse
 import urllib.request
 
 from flask import (
@@ -51,7 +52,8 @@ admin_bp = Blueprint("admin", __name__, url_prefix="/admin")
 LOGIN_WINDOW_SECONDS = 300.0
 LOGIN_MAX_FAILURES = 10
 QUOTA_CACHE_TTL = 15.0
-MANIFEST_STATE_TTL = 900.0
+ANALYTICS_CACHE_TTL = 120.0
+MANIFEST_STATE_TTL = 3600.0
 _RUNNER_NAME_RE = re.compile(r"^gcp-runner-[a-z0-9-]+$")
 _APP_KEY_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{0,31}$")
 _ORG_NAME_RE = re.compile(r"^[a-zA-Z0-9][a-zA-Z0-9-]{0,38}$")
@@ -61,19 +63,43 @@ _login_lock = threading.Lock()
 _login_failures = {}
 _quota_lock = threading.Lock()
 _quota_cache = {}
+_analytics_lock = threading.Lock()
+_analytics_cache = {"expires_at": 0.0, "summary": None, "error": None}
 _identity_lock = threading.Lock()
 _cached_sa_email = None
 
 
 def clear_admin_caches():
-    """Clear login rate-limit windows, quota cache, and SA cache (for tests)."""
+    """Clear login rate-limit windows, quota cache, analytics cache, and SA cache (for tests)."""
     global _cached_sa_email
     with _login_lock:
         _login_failures.clear()
     with _quota_lock:
         _quota_cache.clear()
+    with _analytics_lock:
+        _analytics_cache["expires_at"] = 0.0
+        _analytics_cache["summary"] = None
+        _analytics_cache["error"] = None
     with _identity_lock:
         _cached_sa_email = None
+
+
+def _invalidate_analytics_cache():
+    with _analytics_lock:
+        _analytics_cache["expires_at"] = 0.0
+        _analytics_cache["summary"] = None
+        _analytics_cache["error"] = None
+
+
+def _safe_error_summary(exc):
+    """Return a concise sanitized error string without leaking query tokens or manifest codes."""
+    resp = getattr(exc, "response", None)
+    if resp is not None and getattr(resp, "status_code", None):
+        return f"Upstream API error (HTTP {resp.status_code})"
+    msg = str(exc)
+    if "code=" in msg or "/app-manifests/" in msg:
+        return "GitHub manifest exchange failed"
+    return msg[:180]
 
 
 def _get_lang():
@@ -231,9 +257,21 @@ def _fetch_pool_telemetry(gcloud_client, pool):
     return pool.key, quotas, quota_error, instances
 
 
-def _run_pool_preflight(gcloud_client, project_id, zones):
-    """Verify cross-project IAM, quotas, regional templates, and zone access for a worker project."""
-    probe = PoolConfig(key="probe", project_id=project_id, zones=zones, weight=50)
+def _is_routable_template_name(name):
+    return name == "dependabot" or name.startswith("gcp-")
+
+
+def _run_pool_preflight(gcloud_client, project_id, zones, allowed_templates=None):
+    """Verify cross-project IAM, quotas, routable regional templates, and zone access for a worker project."""
+    raw_allowed = [str(t).strip() for t in (allowed_templates or []) if str(t).strip()]
+    normalized_allowed = [] if "*" in raw_allowed else raw_allowed
+    probe = PoolConfig(
+        key="probe",
+        project_id=project_id,
+        zones=zones,
+        weight=50,
+        allowed_templates=normalized_allowed,
+    )
     probe.validate()
     region = probe.region
 
@@ -250,30 +288,67 @@ def _run_pool_preflight(gcloud_client, project_id, zones):
             parts.append(f"{int(ssd[0])}/{int(ssd[1])} GB SSD")
         checks["quotas"] = {"ok": True, "detail": " · ".join(parts) or "OK"}
     except Exception as e:
-        checks["quotas"] = {"ok": False, "detail": str(e)}
+        checks["quotas"] = {"ok": False, "detail": _safe_error_summary(e)}
 
     try:
         templates = gcloud_client.list_templates(project_id=project_id, region=region)
-        tpl_names = sorted({re.sub(r"-\d{14,}[a-z0-9]*$", "", t.get("name", "")) for t in templates if t.get("name")})
-        if tpl_names:
-            checks["templates"] = {"ok": True, "templates": tpl_names, "detail": ", ".join(tpl_names)}
+        all_base = {re.sub(r"-\d{14,}[a-z0-9]*$", "", t.get("name", "")) for t in templates if t.get("name")}
+        tpl_names = sorted(n for n in all_base if _is_routable_template_name(n))
+        if not tpl_names:
+            checks["templates"] = {
+                "ok": False,
+                "templates": [],
+                "detail": f"No routable gcp-* templates found in {region}",
+            }
+        elif normalized_allowed:
+            missing = [t for t in normalized_allowed if t not in tpl_names]
+            if missing:
+                checks["templates"] = {
+                    "ok": False,
+                    "templates": tpl_names,
+                    "detail": f"Missing allowed templates: {', '.join(missing)} (found: {', '.join(tpl_names)})",
+                }
+            else:
+                checks["templates"] = {"ok": True, "templates": tpl_names, "detail": ", ".join(tpl_names)}
         else:
-            checks["templates"] = {"ok": False, "templates": [], "detail": f"No regional templates found in {region}"}
+            checks["templates"] = {"ok": True, "templates": tpl_names, "detail": ", ".join(tpl_names)}
     except Exception as e:
-        checks["templates"] = {"ok": False, "templates": [], "detail": str(e)}
+        checks["templates"] = {"ok": False, "templates": [], "detail": _safe_error_summary(e)}
 
     try:
         for z in zones:
             gcloud_client.list_runner_instances(project_id=project_id, zone=z)
         checks["zones"] = {"ok": True, "detail": ", ".join(zones)}
     except Exception as e:
-        checks["zones"] = {"ok": False, "detail": str(e)}
+        checks["zones"] = {"ok": False, "detail": _safe_error_summary(e)}
 
     all_ok = all(item["ok"] for item in checks.values())
     return {"ok": all_ok, "region": region, "checks": checks}
 
 
-def _build_dashboard_state():
+def _get_cached_analytics_summary(force=False):
+    """Fetch Firestore analytics summary with 120s cache so 10s polling preserves free-tier reads."""
+    now = time.monotonic()
+    if not force:
+        with _analytics_lock:
+            if _analytics_cache["expires_at"] > now:
+                return _analytics_cache["summary"], _analytics_cache["error"]
+
+    summary = None
+    error = None
+    try:
+        summary = AnalyticsService().get_summary(limit=50)
+    except Exception as e:
+        error = _safe_error_summary(e)
+
+    with _analytics_lock:
+        _analytics_cache["expires_at"] = now + ANALYTICS_CACHE_TTL
+        _analytics_cache["summary"] = summary
+        _analytics_cache["error"] = error
+    return summary, error
+
+
+def _build_dashboard_state(force_analytics=False):
     """Gather pools, live quotas, active VMs, pending count, and optional analytics."""
     store = PoolStore()
     gcloud_client = GCloudClient()
@@ -346,10 +421,7 @@ def _build_dashboard_state():
     analytics_summary = None
     analytics_error = None
     if analytics_enabled:
-        try:
-            analytics_summary = AnalyticsService().get_summary(limit=50)
-        except Exception as e:
-            analytics_error = str(e)
+        analytics_summary, analytics_error = _get_cached_analytics_summary(force=force_analytics)
 
     return {
         "generation": generation,
@@ -391,8 +463,11 @@ def login():
             return render_template("admin_login.html", locked=True, error=None, lang=lang), 403
         ip = _client_ip()
         if _is_rate_limited(ip):
-            err = "尝试次数过多，请稍后再试" if lang == "zh" else "Too many attempts"
-            return render_template("admin_login.html", locked=False, error=err, lang=lang), 429
+            err_en, err_zh = "Too many attempts", "尝试次数过多，请稍后再试"
+            err = err_zh if lang == "zh" else err_en
+            return render_template(
+                "admin_login.html", locked=False, error=err, error_en=err_en, error_zh=err_zh, lang=lang
+            ), 429
         provided = request.form.get("password", "")
         if secrets.compare_digest(provided, configured_pw):
             _clear_login_failures(ip)
@@ -402,8 +477,11 @@ def login():
             session["csrf_token"] = secrets.token_hex(16)
             return redirect(url_for("admin.dashboard"))
         _record_login_failure(ip)
-        err = "密码错误" if lang == "zh" else "Invalid password"
-        return render_template("admin_login.html", locked=False, error=err, lang=lang), 401
+        err_en, err_zh = "Invalid password", "密码错误"
+        err = err_zh if lang == "zh" else err_en
+        return render_template(
+            "admin_login.html", locked=False, error=err, error_en=err_en, error_zh=err_zh, lang=lang
+        ), 401
 
     if not locked and session.get("admin_authed"):
         return redirect(url_for("admin.dashboard"))
@@ -417,11 +495,30 @@ def logout():
 
 
 def _public_base_url():
-    """Return canonical HTTPS base URL for webhooks and GitHub App callbacks."""
-    base = request.url_root.rstrip("/")
-    if not base.startswith("http://127.0.0.1") and not base.startswith("http://localhost"):
+    """Return canonical public base URL (preferring PUBLIC_BASE_URL, then X-Forwarded-Host / request host)."""
+    configured = (os.environ.get("PUBLIC_BASE_URL") or "").strip().rstrip("/")
+    if configured.startswith("https://") or configured.startswith("http://"):
+        return configured
+
+    fwd_host = (request.headers.get("X-Forwarded-Host") or "").split(",")[0].strip()
+    if fwd_host:
+        proto = (request.headers.get("X-Forwarded-Proto") or "https").split(",")[0].strip()
+        base = f"{proto}://{fwd_host}".rstrip("/")
+    else:
+        base = request.url_root.rstrip("/")
+
+    if not _is_loopback_base_url(base) and base.startswith("http://"):
         base = base.replace("http://", "https://", 1)
     return base
+
+
+def _is_loopback_base_url(url):
+    """Return True if url points at localhost / 127.0.0.1 / ::1."""
+    try:
+        host = (urlparse(url).hostname or "").lower()
+    except Exception:
+        return False
+    return host in ("localhost", "127.0.0.1", "::1")
 
 
 @admin_bp.route("/", methods=["GET"])
@@ -455,7 +552,8 @@ def dashboard():
 @admin_bp.route("/api/state", methods=["GET"])
 def api_state():
     """Lightweight JSON snapshot for background auto-refresh without wiping form inputs."""
-    state = _build_dashboard_state()
+    force_analytics = request.args.get("force") == "1"
+    state = _build_dashboard_state(force_analytics=force_analytics)
     pools_json = [
         {
             "key": r["pool"].key,
@@ -500,6 +598,7 @@ def api_state():
 
     return jsonify(
         {
+            "generation": str(state["generation"]),
             "active_count": state["active_count"],
             "pending_count": state["pending_count"],
             "analytics_enabled": state["analytics_enabled"],
@@ -519,13 +618,23 @@ def preflight_pool():
     data = request.get_json(silent=True) or request.form
     project_id = (data.get("project_id") or "").strip()
     zones_raw = data.get("zones") or ""
+    templates_raw = data.get("allowed_templates") or data.get("templates") or ""
     if isinstance(zones_raw, list):
         zones = [str(z).strip() for z in zones_raw if str(z).strip()]
     else:
         zones = [z.strip() for z in str(zones_raw).split(",") if z.strip()]
+    if isinstance(templates_raw, list):
+        allowed_templates = [str(t).strip() for t in templates_raw if str(t).strip()]
+    else:
+        allowed_templates = [t.strip() for t in str(templates_raw).split(",") if t.strip()]
 
     try:
-        result = _run_pool_preflight(GCloudClient(), project_id=project_id, zones=zones)
+        result = _run_pool_preflight(
+            GCloudClient(),
+            project_id=project_id,
+            zones=zones,
+            allowed_templates=allowed_templates,
+        )
         return jsonify(result), 200
     except ValueError as e:
         return jsonify({"ok": False, "error": str(e), "checks": {}}), 400
@@ -559,7 +668,12 @@ def add_pool():
             }
         )
 
-        preflight = _run_pool_preflight(GCloudClient(), candidate.project_id, candidate.zones)
+        preflight = _run_pool_preflight(
+            GCloudClient(),
+            candidate.project_id,
+            candidate.zones,
+            allowed_templates=candidate.allowed_templates,
+        )
         candidate.enabled = bool(preflight["ok"])
 
         pools = list(doc.get("pools") or [])
@@ -580,7 +694,7 @@ def add_pool():
                 "warning",
             )
     except Exception as e:
-        flash(f"Add pool failed: {e}", "error")
+        flash(f"Add pool failed: {_safe_error_summary(e)}", "error")
     return redirect(url_for("admin.dashboard"))
 
 
@@ -593,6 +707,11 @@ def save_pools():
 
     try:
         doc, gen = store.load_config(bypass_cache=True)
+        submitted_gen = (request.form.get("expected_generation") or "").strip()
+        if submitted_gen and submitted_gen != str(gen):
+            flash("Configuration changed in another session; reload and retry", "warning")
+            return redirect(url_for("admin.dashboard"))
+
         updated_pools = []
         for item in doc.get("pools") or []:
             key = item["key"]
@@ -615,7 +734,7 @@ def save_pools():
                 t.strip() for t in (request.form.get("new_templates") or "").split(",") if t.strip()
             ]
             new_weight = int((request.form.get("new_weight") or "50").strip())
-            updated_pools.append(
+            candidate = PoolConfig.from_dict(
                 {
                     "key": new_key,
                     "project_id": new_project,
@@ -626,12 +745,20 @@ def save_pools():
                     "allowed_templates": new_templates,
                 }
             )
+            preflight = _run_pool_preflight(
+                GCloudClient(),
+                candidate.project_id,
+                candidate.zones,
+                allowed_templates=candidate.allowed_templates,
+            )
+            candidate.enabled = bool(preflight["ok"])
+            updated_pools.append(candidate.to_dict())
 
         doc["pools"] = updated_pools
         store.save_config(doc, expected_generation=gen)
         flash("Saved", "success")
     except Exception as e:
-        flash(f"Save failed: {e}", "error")
+        flash(f"Save failed: {_safe_error_summary(e)}", "error")
     return redirect(url_for("admin.dashboard"))
 
 
@@ -692,18 +819,22 @@ def check_pool(key):
         flash(f"Pool '{key}' not found", "error")
         return redirect(url_for("admin.dashboard"))
 
-    gcloud_client = GCloudClient()
     try:
-        quotas = gcloud_client.get_project_quotas(project_id=pool.project_id, region=pool.region)
-        templates = gcloud_client.list_templates(project_id=pool.project_id, region=pool.region)
-        for zone in pool.zones:
-            gcloud_client.list_runner_instances(project_id=pool.project_id, zone=zone)
-        tpl_names = sorted({re.sub(r"-\d{14,}[a-z0-9]*$", "", t.get("name", "")) for t in templates if t.get("name")})
-        cpu = quotas.get("cpus_all_regions")
-        cpu_str = f"{int(cpu[0])}/{int(cpu[1])} vCPU" if cpu else "quota ok"
-        flash(f"{key} OK · {cpu_str} · {', '.join(tpl_names) or 'no templates'}", "success")
+        result = _run_pool_preflight(
+            GCloudClient(),
+            project_id=pool.project_id,
+            zones=pool.zones,
+            allowed_templates=pool.allowed_templates,
+        )
+        if result["ok"]:
+            q = result["checks"]["quotas"]["detail"]
+            t = result["checks"]["templates"]["detail"]
+            flash(f"{key} OK · {q} · {t}", "success")
+        else:
+            failed = [f"{name}: {info['detail']}" for name, info in result["checks"].items() if not info["ok"]]
+            flash(f"{key} FAIL · {'; '.join(failed)}", "error")
     except Exception as e:
-        flash(f"{key} FAIL · {e}", "error")
+        flash(f"{key} FAIL · {_safe_error_summary(e)}", "error")
     return redirect(url_for("admin.dashboard"))
 
 
@@ -766,10 +897,12 @@ def toggle_analytics():
             return redirect(url_for("admin.dashboard"))
         doc["analytics_firestore_enabled"] = True
         store.save_config(doc, expected_generation=gen)
+        _invalidate_analytics_cache()
         flash("Analytics enabled", "success")
     else:
         doc["analytics_firestore_enabled"] = False
         store.save_config(doc, expected_generation=gen)
+        _invalidate_analytics_cache()
         flash("Analytics disabled", "success")
     return redirect(url_for("admin.dashboard"))
 
@@ -811,21 +944,30 @@ def check_github_app(app_key):
         gh.get_installation_access_token()
         flash(f"App {app_key} OK · App {app_cfg.app_id} · Installation {installation_id}", "success")
     except Exception as e:
-        flash(f"App {app_key} FAIL · {e}", "error")
+        flash(f"App {app_key} FAIL · {_safe_error_summary(e)}", "error")
     return redirect(url_for("admin.dashboard"))
 
 
 @admin_bp.route("/apps/<app_key>/remove", methods=["POST"])
 def remove_github_app(app_key):
-    """Remove a GitHub App entry from Secret Manager (at least one App must remain)."""
+    """Remove a GitHub App entry from Secret Manager (refusing if pending ops or last App)."""
     if not can_manage_github_apps():
         flash("Set GITHUB_APPS_SECRET to manage GitHub Apps from /admin", "warning")
         return redirect(url_for("admin.dashboard"))
+
+    pending_doc, _ = PoolStore().load_pending()
+    in_use = any(op.get("app_key") == app_key for op in (pending_doc.get("inflight_ops") or [])) or any(
+        r.get("app_key") == app_key for r in (pending_doc.get("queued_retries") or [])
+    )
+    if in_use:
+        flash(f"Cannot remove GitHub App {app_key} while pending operations or retries exist", "warning")
+        return redirect(url_for("admin.dashboard"))
+
     try:
         remove_github_app_from_secret(app_key)
         flash(f"Removed GitHub App {app_key}", "success")
     except Exception as e:
-        flash(f"Remove GitHub App failed: {e}", "error")
+        flash(f"Remove GitHub App failed: {_safe_error_summary(e)}", "error")
     return redirect(url_for("admin.dashboard"))
 
 
@@ -838,32 +980,46 @@ def create_app_manifest():
     data = request.get_json(silent=True) or request.form
     app_key = (data.get("app_key") or "").strip().lower()
     target_type = (data.get("target_type") or "org").strip().lower()
-    org_name = (data.get("org_name") or "").strip()
+    org_name = (data.get("org_name") or "").strip() if target_type == "org" else ""
 
     if not _APP_KEY_RE.match(app_key):
         return jsonify({"error": "Invalid app key (use lowercase letters, digits, - or _)"}), 400
     if any(a.key == app_key for a in load_github_apps(bypass_cache=True)):
         return jsonify({"error": f"App key '{app_key}' already exists"}), 400
+
+    state_nonce = secrets.token_hex(16)
     if target_type == "org":
         if not _ORG_NAME_RE.match(org_name):
             return jsonify({"error": "Enter a valid GitHub organization name"}), 400
-        action_url = f"https://github.com/organizations/{org_name}/settings/apps/new"
+        action_url = f"https://github.com/organizations/{org_name}/settings/apps/new?state={state_nonce}"
     elif target_type == "user":
-        action_url = "https://github.com/settings/apps/new"
+        action_url = f"https://github.com/settings/apps/new?state={state_nonce}"
     else:
         return jsonify({"error": "Invalid target_type"}), 400
 
-    state_nonce = secrets.token_hex(16)
-    session["pending_gh_app"] = {"key": app_key, "state": state_nonce, "ts": time.time()}
-
     base_url = _public_base_url()
+    if _is_loopback_base_url(base_url):
+        msg = (
+            "GitHub 无法回调本机地址，请通过公网 HTTPS 域名访问 /admin 或配置 PUBLIC_BASE_URL"
+            if _get_lang() == "zh"
+            else "GitHub webhooks cannot reach localhost; access /admin via your public HTTPS URL or set PUBLIC_BASE_URL"
+        )
+        return jsonify({"error": msg}), 400
+
+    session["pending_gh_app"] = {
+        "key": app_key,
+        "state": state_nonce,
+        "intended_org": org_name,
+        "ts": time.time(),
+    }
+
     app_name = f"GCP Runner {org_name or app_key}"[:34]
     manifest = {
         "name": app_name,
         "description": f"Ephemeral GCP GitHub Actions Runner control plane ({app_key})",
         "url": base_url,
         "hook_attributes": {"url": f"{base_url}/webhook/{app_key}", "active": True},
-        "redirect_url": f"{base_url}/admin/apps/callback?state={state_nonce}",
+        "redirect_url": f"{base_url}/admin/apps/callback",
         "setup_url": f"{base_url}/admin/apps/complete",
         "public": False,
         "default_permissions": {
@@ -879,9 +1035,13 @@ def create_app_manifest():
 @admin_bp.route("/apps/callback", methods=["GET"])
 def github_app_callback():
     """Exchange GitHub App Manifest code, persist credentials to Secret Manager, and redirect to install."""
+    if not can_manage_github_apps():
+        flash("Set GITHUB_APPS_SECRET to manage GitHub Apps from /admin", "warning")
+        return redirect(url_for("admin.dashboard"))
+
     code = (request.args.get("code") or "").strip()
     state_param = (request.args.get("state") or "").strip()
-    pending = session.pop("pending_gh_app", None)
+    pending = session.get("pending_gh_app")
 
     if (
         not code
@@ -893,7 +1053,9 @@ def github_app_callback():
         flash("GitHub App callback state expired or invalid", "error")
         return redirect(url_for("admin.dashboard"))
 
+    session.pop("pending_gh_app", None)
     app_key = pending["key"]
+    intended_org = str(pending.get("intended_org") or "")
     try:
         cfg = GitHubService.exchange_code(code)
         app_id = str(cfg.get("id") or "").strip()
@@ -911,31 +1073,44 @@ def github_app_callback():
                 "private_key": pem,
                 "webhook_secret": webhook_secret,
                 "runner_group": "",
-            }
+            },
+            create_only=True,
         )
-        session["pending_gh_install"] = {"key": app_key, "slug": slug, "ts": time.time()}
+        session["pending_gh_install"] = {
+            "key": app_key,
+            "app_id": app_id,
+            "intended_org": intended_org,
+            "slug": slug,
+            "ts": time.time(),
+        }
         if slug:
             return redirect(GitHubService.get_installation_url(slug))
-        flash(f"Created GitHub App {app_key} (App ID {app_id}); install it on GitHub and click Check", "success")
+        flash(f"Created GitHub App {app_key} (App ID {app_id}); install it on GitHub and click Sync", "success")
     except Exception as e:
-        flash(f"GitHub App creation failed: {e}", "error")
+        flash(f"GitHub App creation failed: {_safe_error_summary(e)}", "error")
     return redirect(url_for("admin.dashboard"))
 
 
 @admin_bp.route("/apps/complete", methods=["GET"])
 def github_app_complete():
-    """Verify installation ownership via App JWT and finalize installation_id in Secret Manager."""
+    """Verify installation ownership and intended org via App JWT before binding installation_id."""
     installation_id = (request.args.get("installation_id") or "").strip()
-    pending = session.pop("pending_gh_install", None)
+    pending = session.get("pending_gh_install")
 
-    if not installation_id.isdigit() or not isinstance(pending, dict):
-        flash("Missing GitHub installation_id or pending app state", "warning")
+    if (
+        not installation_id.isdigit()
+        or not isinstance(pending, dict)
+        or (time.time() - float(pending.get("ts", 0))) > MANIFEST_STATE_TTL
+    ):
+        flash("GitHub installation callback expired or missing pending state", "warning")
         return redirect(url_for("admin.dashboard"))
 
-    app_key = pending.get("key", "")
+    app_key = str(pending.get("key") or "")
+    expected_app_id = str(pending.get("app_id") or "")
+    intended_org = str(pending.get("intended_org") or "")
     app_cfg = get_app_by_key(app_key, bypass_cache=True)
-    if not app_cfg:
-        flash(f"Pending GitHub App '{app_key}' not found", "error")
+    if not app_cfg or (expected_app_id and str(app_cfg.app_id) != expected_app_id):
+        flash(f"Pending GitHub App '{app_key}' not found or mismatched", "error")
         return redirect(url_for("admin.dashboard"))
 
     try:
@@ -950,9 +1125,13 @@ def github_app_complete():
         if str(inst.get("app_id")) != str(app_cfg.app_id):
             raise ValueError("Installation does not belong to this GitHub App")
 
+        account = (inst.get("account") or {}).get("login") or ""
+        if intended_org and account.lower() != intended_org.lower():
+            raise ValueError(f"Installation account '{account}' does not match expected organization '{intended_org}'")
+
         upsert_github_app_in_secret({"key": app_key, "installation_id": installation_id})
-        account = (inst.get("account") or {}).get("login") or app_key
-        flash(f"Connected GitHub App {app_key} ({account}) · Installation {installation_id}", "success")
+        session.pop("pending_gh_install", None)
+        flash(f"Connected GitHub App {app_key} ({account or app_key}) · Installation {installation_id}", "success")
     except Exception as e:
-        flash(f"Failed to bind installation {installation_id}: {e}", "error")
+        flash(f"Failed to bind installation {installation_id}: {_safe_error_summary(e)}", "error")
     return redirect(url_for("admin.dashboard"))

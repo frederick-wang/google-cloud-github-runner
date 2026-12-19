@@ -208,3 +208,114 @@ class TestAppRegistry:
                 remove_github_app_from_secret("personal")
 
         invalidate_apps_cache()
+
+    def test_secret_manager_write_aborts_on_transient_error_and_preserves_private_key_path(
+        self, monkeypatch, tmp_path
+    ):
+        from app.services.app_registry import SecretManagerAccessError
+
+        invalidate_apps_cache()
+        monkeypatch.setenv("GOOGLE_CLOUD_PROJECT", "example-ctrl")
+        monkeypatch.setenv("GITHUB_APPS_SECRET", "github-apps-json")
+        monkeypatch.setenv("POOL_CONFIG_PATH", str(tmp_path))
+        monkeypatch.setenv(
+            "GITHUB_APPS_JSON",
+            json.dumps([{"key": "stale-env", "app_id": "1", "installation_id": "2", "private_key": "P"}]),
+        )
+
+        def _resp(code, data):
+            r = MagicMock()
+            r.status_code = code
+            r.json.return_value = data
+            r.text = str(data)
+            return r
+
+        session = MagicMock()
+        # Transient 500 on Secret Manager read must abort, never fall back to stale GITHUB_APPS_JSON.
+        session.request.return_value = _resp(500, {"error": "backend"})
+        with patch.object(GCloudClient, "_get_session", return_value=session):
+            with pytest.raises(SecretManagerAccessError):
+                upsert_github_app_in_secret(
+                    {"key": "newapp", "app_id": "9", "installation_id": "", "private_key": "K", "webhook_secret": "W"}
+                )
+        assert session.request.call_count == 1  # Never called addVersion!
+
+        # Preserves private_key_path across updates, tracks exact numeric version in apps_meta.json,
+        # and refuses duplicate key when create_only=True.
+        existing = [
+            {
+                "key": "fileapp",
+                "app_id": "1001",
+                "installation_id": "5001",
+                "private_key": "",
+                "private_key_path": "/secrets/fileapp.pem",
+                "webhook_secret": "W1",
+                "runner_group": "",
+            }
+        ]
+        encoded = base64.b64encode(json.dumps(existing).encode("utf-8")).decode("ascii")
+        session.request.reset_mock()
+        session.request.side_effect = [
+            _resp(200, {"payload": {"data": encoded}}),
+            _resp(200, {"name": "projects/example-ctrl/secrets/github-apps-json/versions/7"}),
+        ]
+        with patch.object(GCloudClient, "_get_session", return_value=session):
+            updated = upsert_github_app_in_secret(
+                {"key": "org2", "app_id": "2002", "installation_id": "", "private_key": "P2", "webhook_secret": "W2"},
+                create_only=True,
+            )
+        assert updated[0].private_key_path == "/secrets/fileapp.pem"
+        meta_path = tmp_path / "apps_meta.json"
+        meta = json.loads(meta_path.read_text(encoding="utf-8"))
+        assert meta["secret_version"] == "7"
+        assert meta["lock_until"] == 0
+
+        # Duplicate create_only=True is rejected cleanly before writing.
+        encoded_two = base64.b64encode(
+            json.dumps([a.to_secret_dict() for a in updated]).encode("utf-8")
+        ).decode("ascii")
+        session.request.reset_mock()
+        session.request.side_effect = [_resp(200, {"payload": {"data": encoded_two}})]
+        with patch.object(GCloudClient, "_get_session", return_value=session):
+            with pytest.raises(ValueError, match="already exists"):
+                upsert_github_app_in_secret(
+                    {"key": "org2", "app_id": "9999", "installation_id": "", "private_key": "PX"},
+                    create_only=True,
+                )
+        # Verify the read used pinned version 7 from apps_meta.json!
+        assert "/versions/7:access" in session.request.call_args_list[0].args[1]
+        invalidate_apps_cache()
+
+    def test_unfinished_app_excluded_from_webhook_dispatch(self, monkeypatch):
+        apps_cfg = [
+            {
+                "key": "unfinished",
+                "app_id": "3003",
+                "installation_id": "",
+                "private_key": "PEM3",
+                "webhook_secret": "secret-unfinished",
+            }
+        ]
+        monkeypatch.setenv("GITHUB_APPS_JSON", json.dumps(apps_cfg))
+        body = b'{"action":"queued"}'
+        sig = _sign(body, "secret-unfinished")
+        assert resolve_app_for_webhook(body, sig, app_key_hint="unfinished") is None
+        assert resolve_app_for_webhook(body, sig) is None
+
+    def test_app_is_ready_requires_webhook_secret(self, monkeypatch):
+        monkeypatch.setenv(
+            "GITHUB_APPS_JSON",
+            json.dumps(
+                [
+                    {
+                        "key": "nohook",
+                        "app_id": "1001",
+                        "installation_id": "5001",
+                        "private_key": "PEM",
+                        "webhook_secret": "",
+                    }
+                ]
+            ),
+        )
+        apps = load_github_apps()
+        assert apps[0].is_ready is False

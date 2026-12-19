@@ -65,18 +65,14 @@
                     <form method="post" action="{{ url_for('admin.toggle_analytics') }}" class="inline-form">
                         <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
                         <button type="submit" id="analytics-toggle-btn" class="btn-ghost {{ 'btn-active' if analytics_enabled else '' }}"
-                            data-tip-en="Toggle optional Firestore analytics. Stored only in the control-plane project's free-tier (default) database to aggregate all worker pools at $0 cost."
-                            data-tip-zh="开关可选的 Firestore 统计功能。仅写入控制面项目的免费层 (default) 数据库并汇总所有账号池数据，Worker 项目无需开通。">
+                            data-tip-en="Toggle optional Firestore analytics. Events for all worker pools are written centrally into the control-plane project's free-tier (default) database, so secondary worker projects need no Firestore setup."
+                            data-tip-zh="开关可选的 Firestore 统计功能。所有算力池的事件均由控制面统一写入自身项目的免费层 (default) 数据库，第二个及后续 Google 账号的 Worker 项目无需配置 Firestore。">
                             <span data-i18n-en="Analytics:" data-i18n-zh="统计:">{{ '统计:' if lang == 'zh' else 'Analytics:' }}</span>
                             <span id="analytics-state-text"
                                 data-i18n-en="{{ 'On' if analytics_enabled else 'Off' }}"
                                 data-i18n-zh="{{ '开' if analytics_enabled else '关' }}">{{ ('开' if analytics_enabled else '关') if lang == 'zh' else ('On' if analytics_enabled else 'Off') }}</span>
                         </button>
                     </form>
-                    {{ help_mark(
-                        'Worker projects only provide GCE compute. The single control-plane Cloud Run writes unified dispatch events into its own free-tier Firestore database, so secondary accounts need no Firestore setup.',
-                        'Worker 项目只提供算力。控制面会在每次调度与回收时把带池子标记的事件统一写入自己项目的免费层 Firestore，因此第二个及后续 Google 账号都不需要配置 Firestore。'
-                    ) }}
                     <form method="post" action="{{ url_for('admin.trigger_reconcile') }}" class="inline-form">
                         <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
                         <button type="submit" class="btn-ghost"
@@ -147,11 +143,18 @@
 
             <form id="pools-edit-form" method="post" action="{{ url_for('admin.save_pools') }}">
                 <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+                <input type="hidden" name="expected_generation" id="pools-generation-input" value="{{ generation }}">
                 <div class="table-scroll">
                     <table class="data-table data-table-responsive" id="pools-table">
                         <thead>
                             <tr>
-                                <th data-i18n-en="POOL" data-i18n-zh="池标识">{{ '池标识' if lang == 'zh' else 'POOL' }}</th>
+                                <th>
+                                    <span data-i18n-en="POOL" data-i18n-zh="池标识">{{ '池标识' if lang == 'zh' else 'POOL' }}</span>
+                                    {{ help_mark(
+                                        'Short lowercase pool ID embedded in runner VM names (e.g. gcp-runner-p1-...) so completion webhooks know which GCP project owns the VM without a database.',
+                                        '简短小写池标识，会自动嵌入 Runner VM 名称（如 gcp-runner-p1-...），任务完成时无需查库即可定位归属项目并自动删机。'
+                                    ) }}
+                                </th>
                                 <th data-i18n-en="PROJECT" data-i18n-zh="GCP 项目">{{ 'GCP 项目' if lang == 'zh' else 'PROJECT' }}</th>
                                 <th>
                                     <span data-i18n-en="ZONES" data-i18n-zh="可用区">{{ '可用区' if lang == 'zh' else 'ZONES' }}</span>
@@ -207,6 +210,7 @@
                                     <input type="text" name="zones_{{ row.pool.key }}"
                                         value="{{ row.pool.zones | join(', ') }}"
                                         data-initial="{{ row.pool.zones | join(', ') }}"
+                                        {% if not is_persistent %}readonly{% endif %}
                                         data-tip-en="Comma-separated same-region zones for {{ row.pool.key }}"
                                         data-tip-zh="为 {{ row.pool.key }} 配置同区域可用区，逗号分隔"
                                         class="cell-input cell-zones pool-editable">
@@ -218,6 +222,7 @@
                                         value="{{ row.pool.allowed_templates | join(', ') }}"
                                         data-initial="{{ row.pool.allowed_templates | join(', ') }}"
                                         placeholder="*"
+                                        {% if not is_persistent %}readonly{% endif %}
                                         data-tip-en="Allowed templates for {{ row.pool.key }}; empty or * allows all"
                                         data-tip-zh="限制 {{ row.pool.key }} 允许承接的模板；留空或 * 表示不限制"
                                         class="cell-input cell-templates pool-editable">
@@ -227,6 +232,7 @@
                                         value="{{ row.pool.weight }}"
                                         data-initial="{{ row.pool.weight }}"
                                         min="0" max="1000"
+                                        {% if not is_persistent %}readonly{% endif %}
                                         data-tip-en="Routing weight (0 = Standby spillover, 1-1000 = weighted share)"
                                         data-tip-zh="分流权重（0 为备胎待命，1-1000 按比例分流）"
                                         class="cell-input cell-weight num pool-editable">
@@ -241,6 +247,7 @@
                                         data-i18n-en="Check" data-i18n-zh="自检"
                                         data-tip-en="Live-test cross-project IAM, quota API, regional templates, and zone access for {{ row.pool.key }}"
                                         data-tip-zh="实测 {{ row.pool.key }} 的跨项目 IAM、配额读取、区域模板与可用区权限">{{ '自检' if lang == 'zh' else 'Check' }}</button>
+                                    {% if is_persistent %}
                                     <button type="submit" formaction="{{ url_for('admin.toggle_pool', key=row.pool.key) }}"
                                         class="btn-link"
                                         data-pool-toggle="{{ row.pool.key }}"
@@ -248,7 +255,6 @@
                                         data-i18n-zh="{{ '恢复' if (row.pool.archived or not row.pool.enabled) else '暂停' }}"
                                         data-tip-en="{{ 'Re-enable dispatching new jobs to ' + row.pool.key if (row.pool.archived or not row.pool.enabled) else 'Pause new dispatches to ' + row.pool.key + ' without interrupting running VMs' }}"
                                         data-tip-zh="{{ '恢复向 ' + row.pool.key + ' 分配新作业' if (row.pool.archived or not row.pool.enabled) else '暂停向 ' + row.pool.key + ' 派发新作业，运行中 VM 不受影响' }}">{{ ('恢复' if (row.pool.archived or not row.pool.enabled) else '暂停') if lang == 'zh' else ('Resume' if (row.pool.archived or not row.pool.enabled) else 'Pause') }}</button>
-                                    {% if is_persistent %}
                                     <button type="submit" formaction="{{ url_for('admin.remove_pool', key=row.pool.key) }}"
                                         class="btn-link btn-danger-link"
                                         data-pool-remove="{{ row.pool.key }}"
@@ -289,55 +295,85 @@
                 <form id="add-pool-form" method="post" action="{{ url_for('admin.add_pool') }}">
                     <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
                     <div class="onboarding-fields">
-                        <label class="field-group">
-                            <span class="field-label" data-i18n-en="Pool Key" data-i18n-zh="池标识">{{ '池标识' if lang == 'zh' else 'Pool Key' }}</span>
+                        <div class="field-group">
+                            <div class="field-label">
+                                <label for="new-key-input" data-i18n-en="Pool Key" data-i18n-zh="池标识">{{ '池标识' if lang == 'zh' else 'Pool Key' }}</label>
+                                {{ help_mark(
+                                    'Short unique lowercase identifier (1-12 chars, e.g. p3) embedded into VM names as gcp-runner-<key>-<id>.',
+                                    '1-12 位小写字母或数字简称（如 p3），会拼进 VM 名称 gcp-runner-p3-...，用于无状态自动回收。'
+                                ) }}
+                            </div>
                             <input type="text" id="new-key-input" name="new_key" required
                                 placeholder="p3" data-ph-en="p3" data-ph-zh="p3"
                                 data-tip-en="Short lowercase pool ID embedded in runner VM names (e.g. p3 -> gcp-runner-p3-...)"
                                 data-tip-zh="简短小写池标识，会写入 VM 名称用于回收定位（如 p3 -> gcp-runner-p3-...）"
                                 class="cell-input">
-                        </label>
-                        <label class="field-group field-grow">
-                            <span class="field-label" data-i18n-en="Worker Project ID" data-i18n-zh="目标 GCP Project ID">{{ '目标 GCP Project ID' if lang == 'zh' else 'Worker Project ID' }}</span>
+                        </div>
+                        <div class="field-group field-grow">
+                            <div class="field-label">
+                                <label for="new-project-input" data-i18n-en="Worker Project ID" data-i18n-zh="目标 GCP Project ID">{{ '目标 GCP Project ID' if lang == 'zh' else 'Worker Project ID' }}</label>
+                                {{ help_mark(
+                                    'The GCP Project ID from the new Google account that will pay for and run Spot runner VMs (found at the top of Google Cloud Console).',
+                                    '要接入的新 Google 账号名下的 GCP Project ID（在 Google Cloud 控制台顶部项目选择器中查看），该项目的赠金将用于支付这里开出的 Spot VM。'
+                                ) }}
+                            </div>
                             <input type="text" id="new-project-input" name="new_project_id" required
                                 placeholder="my-worker-project-id" data-ph-en="my-worker-project-id" data-ph-zh="my-worker-project-id"
                                 data-tip-en="GCP Project ID under the new Google account; step 1 and step 2 snippets below update live as you type"
                                 data-tip-zh="新 Google 账号下的 GCP Project ID；输入时下方第 1、2 步命令会自动同步填入"
                                 class="cell-input">
-                        </label>
-                        <label class="field-group field-grow">
-                            <span class="field-label" data-i18n-en="Zones" data-i18n-zh="同区域可用区">{{ '同区域可用区' if lang == 'zh' else 'Zones' }}</span>
+                        </div>
+                        <div class="field-group field-grow">
+                            <div class="field-label">
+                                <label for="new-zones-input" data-i18n-en="Zones" data-i18n-zh="同区域可用区">{{ '同区域可用区' if lang == 'zh' else 'Zones' }}</label>
+                                {{ help_mark(
+                                    'Comma-separated GCE zones in the same region (e.g. asia-east2-a, asia-east2-b, asia-east2-c). Multiple zones prevent Spot stockouts from stalling CI.',
+                                    '同一区域下的多个 GCE 可用区（逗号分隔，如 asia-east2-a, asia-east2-b, asia-east2-c）。填多区可在单区 Spot 缺货时自动切换。'
+                                ) }}
+                            </div>
                             <input type="text" id="new-zones-input" name="new_zones" required
                                 value="{{ control_plane_region }}-a, {{ control_plane_region }}-b, {{ control_plane_region }}-c"
                                 data-tip-en="Comma-separated zones in the same GCP region for Spot failover"
                                 data-tip-zh="同区域可用区列表（逗号分隔），用于在 Spot 缺货时自动跨区回退"
                                 class="cell-input">
-                        </label>
-                        <label class="field-group">
-                            <span class="field-label" data-i18n-en="Templates" data-i18n-zh="模板白名单">{{ '模板白名单' if lang == 'zh' else 'Templates' }}</span>
+                        </div>
+                        <div class="field-group">
+                            <div class="field-label">
+                                <label for="new-templates-input" data-i18n-en="Templates" data-i18n-zh="模板白名单">{{ '模板白名单' if lang == 'zh' else 'Templates' }}</label>
+                                {{ help_mark(
+                                    'Optional filter restricting which runs-on labels (e.g. gcp-slim, gcp-mid) may run on this project. Leave empty or * to allow all templates.',
+                                    '可选过滤项，用来限制此项目只承接特定 runs-on 规格（如 gcp-slim）。留空或填 * 表示允许承接全部模板。'
+                                ) }}
+                            </div>
                             <input type="text" id="new-templates-input" name="new_templates"
                                 placeholder="*" data-ph-en="*" data-ph-zh="*"
                                 data-tip-en="Optional template whitelist; leave blank or * for all templates"
                                 data-tip-zh="可选模板白名单；留空或 * 表示允许所有模板"
                                 class="cell-input">
-                        </label>
-                        <label class="field-group field-narrow">
-                            <span class="field-label" data-i18n-en="Weight" data-i18n-zh="初始权重">{{ '初始权重' if lang == 'zh' else 'Weight' }}</span>
+                        </div>
+                        <div class="field-group field-narrow">
+                            <div class="field-label">
+                                <label for="new-weight-input" data-i18n-en="Weight" data-i18n-zh="初始权重">{{ '初始权重' if lang == 'zh' else 'Weight' }}</label>
+                                {{ help_mark(
+                                    'Relative traffic share (1-1000). Use 0 for a Standby pool that only activates when other pools run out of quota or Spot capacity.',
+                                    '分流占比权重（1-1000，按各池权重比例分配流量）。填 0 表示备胎待命池，只在其他池子满额或冷却时兜底。'
+                                ) }}
+                            </div>
                             <input type="number" id="new-weight-input" name="new_weight" value="50" min="0" max="1000"
                                 data-tip-en="Initial routing weight (0 = Standby spillover, 1-1000 = weighted share)"
                                 data-tip-zh="初始分流权重（0 为备胎待命，1-1000 按比例分流）"
                                 class="cell-input num">
-                        </label>
+                        </div>
                     </div>
 
                     <div class="onboarding-steps">
                         <div class="step-card">
                             <div class="step-head">
                                 <span class="step-title" data-i18n-en="1. Enable APIs & share custom runner image" data-i18n-zh="1. 开通目标项目 API 并共享控制面镜像">{{ '1. 开通目标项目 API 并共享控制面镜像' if lang == 'zh' else '1. Enable APIs & share custom runner image' }}</span>
-                                <button type="button" class="btn-ghost btn-xs copy-btn" data-copy-target="snippet-step1"
+                                <button type="button" id="copy-step1-btn" class="btn-ghost btn-xs copy-btn" data-copy-target="snippet-step1" disabled
                                     data-i18n-en="Copy" data-i18n-zh="复制"
-                                    data-tip-en="Copy the gcloud commands for step 1"
-                                    data-tip-zh="复制第 1 步的 gcloud 授权命令">{{ '复制' if lang == 'zh' else 'Copy' }}</button>
+                                    data-tip-en="Enter a valid Worker Project ID and same-region zones to copy step 1 commands"
+                                    data-tip-zh="输入合法的目标 GCP Project ID 与同区域可用区后即可复制第 1 步命令">{{ '复制' if lang == 'zh' else 'Copy' }}</button>
                             </div>
                             <pre class="code-block"><code id="snippet-step1"></code></pre>
                         </div>
@@ -345,10 +381,10 @@
                         <div class="step-card">
                             <div class="step-head">
                                 <span class="step-title" data-i18n-en="2. Provision VPC, keyless IAM & templates via gcp/worker" data-i18n-zh="2. 用 gcp/worker 初始化网络、无密钥 IAM 与区域模板">{{ '2. 用 gcp/worker 初始化网络、无密钥 IAM 与区域模板' if lang == 'zh' else '2. Provision VPC, keyless IAM & templates via gcp/worker' }}</span>
-                                <button type="button" class="btn-ghost btn-xs copy-btn" data-copy-target="snippet-step2"
+                                <button type="button" id="copy-step2-btn" class="btn-ghost btn-xs copy-btn" data-copy-target="snippet-step2" disabled
                                     data-i18n-en="Copy" data-i18n-zh="复制"
-                                    data-tip-en="Copy the gcp/worker/terraform.tfvars snippet"
-                                    data-tip-zh="复制 gcp/worker/terraform.tfvars 配置片段">{{ '复制' if lang == 'zh' else 'Copy' }}</button>
+                                    data-tip-en="Enter a valid Worker Project ID and same-region zones to copy isolated workspace Terraform commands"
+                                    data-tip-zh="输入合法的目标 GCP Project ID 与同区域可用区后即可复制独立 Workspace 的 Terraform 初始化命令">{{ '复制' if lang == 'zh' else 'Copy' }}</button>
                             </div>
                             <pre class="code-block"><code id="snippet-step2"></code></pre>
                         </div>
@@ -400,10 +436,28 @@
                 <table class="data-table data-table-responsive" id="apps-table">
                     <thead>
                         <tr>
-                            <th data-i18n-en="APP" data-i18n-zh="应用标识">{{ '应用标识' if lang == 'zh' else 'APP' }}</th>
+                            <th>
+                                <span data-i18n-en="APP" data-i18n-zh="应用标识">{{ '应用标识' if lang == 'zh' else 'APP' }}</span>
+                                {{ help_mark(
+                                    'Short key identifying this GitHub App route (/webhook/<key>) and VM label (gha-app).',
+                                    '用于区分不同 GitHub 账号或组织的短标识，对应专属路由 /webhook/<标识> 与 VM 标签 gha-app。'
+                                ) }}
+                            </th>
                             <th class="num" data-i18n-en="APP ID" data-i18n-zh="APP ID">APP ID</th>
-                            <th class="num" data-i18n-en="INSTALLATION" data-i18n-zh="安装 ID">{{ '安装 ID' if lang == 'zh' else 'INSTALLATION' }}</th>
-                            <th data-i18n-en="WEBHOOK" data-i18n-zh="回调地址">{{ '回调地址' if lang == 'zh' else 'WEBHOOK' }}</th>
+                            <th class="num">
+                                <span data-i18n-en="INSTALLATION" data-i18n-zh="安装 ID">{{ '安装 ID' if lang == 'zh' else 'INSTALLATION' }}</span>
+                                {{ help_mark(
+                                    'GitHub App installation ID bound to the authorized personal account or organization; enforced on incoming webhooks.',
+                                    '该 GitHub App 安装到目标账号或组织后的唯一安装 ID，用于接收 Webhook 时严格校验归属。'
+                                ) }}
+                            </th>
+                            <th>
+                                <span data-i18n-en="WEBHOOK" data-i18n-zh="回调地址">{{ '回调地址' if lang == 'zh' else 'WEBHOOK' }}</span>
+                                {{ help_mark(
+                                    'Public HTTPS endpoint GitHub calls when workflow jobs are queued or completed. Derived from the deployed Cloud Run URL or PUBLIC_BASE_URL.',
+                                    'GitHub 在作业排队或结束时回调的公网 HTTPS 地址，线上部署后自动显示为 Cloud Run 域名或 PUBLIC_BASE_URL。'
+                                ) }}
+                            </th>
                             <th data-i18n-en="STATE" data-i18n-zh="状态">{{ '状态' if lang == 'zh' else 'STATE' }}</th>
                             <th class="actions"></th>
                         </tr>
@@ -480,29 +534,47 @@
                     </div>
                 </div>
                 <form id="add-app-form" class="onboarding-fields onboarding-fields-inline">
-                    <label class="field-group">
-                        <span class="field-label" data-i18n-en="App Key" data-i18n-zh="应用标识">{{ '应用标识' if lang == 'zh' else 'App Key' }}</span>
+                    <div class="field-group">
+                        <div class="field-label">
+                            <label for="app-key-input" data-i18n-en="App Key" data-i18n-zh="应用标识">{{ '应用标识' if lang == 'zh' else 'App Key' }}</label>
+                            {{ help_mark(
+                                'Lowercase short key (e.g. org2) used as the webhook path /webhook/<key> and instance label.',
+                                '简短小写名称（如 org2），会生成专属 Webhook 路径 /webhook/org2 并标记在对应 VM 上。'
+                            ) }}
+                        </div>
                         <input type="text" id="app-key-input" required placeholder="org2" data-ph-en="org2" data-ph-zh="org2"
                             data-tip-en="Short lowercase slug used in /webhook/<app_key> and instance labels"
                             data-tip-zh="简短小写标识，用作 /webhook/<应用标识> 路由路径与实例标签"
                             class="cell-input">
-                    </label>
-                    <label class="field-group">
-                        <span class="field-label" data-i18n-en="Account Type" data-i18n-zh="账号类型">{{ '账号类型' if lang == 'zh' else 'Account Type' }}</span>
+                    </div>
+                    <div class="field-group">
+                        <div class="field-label">
+                            <label for="app-target-select" data-i18n-en="Account Type" data-i18n-zh="账号类型">{{ '账号类型' if lang == 'zh' else 'Account Type' }}</label>
+                            {{ help_mark(
+                                'GitHub requires separate private Apps for personal accounts versus organizations. Pick Organization to cover an entire org.',
+                                'GitHub 私有应用区分个人账号与组织归属。选择“GitHub 组织”可一键覆盖整个组织下的所有仓库。'
+                            ) }}
+                        </div>
                         <select id="app-target-select" class="cell-input"
                             data-tip-en="Choose whether to create this private GitHub App under an Organization or your Personal account"
                             data-tip-zh="选择在 GitHub 组织下还是个人账号下创建此私有应用">
                             <option value="org" data-i18n-en="Organization" data-i18n-zh="GitHub 组织">{{ 'GitHub 组织' if lang == 'zh' else 'Organization' }}</option>
                             <option value="user" data-i18n-en="Personal Account" data-i18n-zh="个人账号">{{ '个人账号' if lang == 'zh' else 'Personal Account' }}</option>
                         </select>
-                    </label>
-                    <label class="field-group field-grow" id="app-org-field">
-                        <span class="field-label" data-i18n-en="GitHub Organization Name" data-i18n-zh="GitHub 组织名">{{ 'GitHub 组织名' if lang == 'zh' else 'GitHub Organization Name' }}</span>
-                        <input type="text" id="app-org-input" placeholder="my-github-org" data-ph-en="my-github-org" data-ph-zh="my-github-org"
+                    </div>
+                    <div class="field-group field-grow" id="app-org-field">
+                        <div class="field-label">
+                            <label for="app-org-input" data-i18n-en="GitHub Organization Name" data-i18n-zh="GitHub 组织名">{{ 'GitHub 组织名' if lang == 'zh' else 'GitHub Organization Name' }}</label>
+                            {{ help_mark(
+                                'Exact organization handle from https://github.com/<org-name>. You must be an Owner of that organization to register the App.',
+                                '组织主页链接 https://github.com/<组织名> 里的准确英文名，需要你拥有该组织的 Owner 权限才能创建应用。'
+                            ) }}
+                        </div>
+                        <input type="text" id="app-org-input" required placeholder="my-github-org" data-ph-en="my-github-org" data-ph-zh="my-github-org"
                             data-tip-en="Exact GitHub organization slug from github.com/<org>"
                             data-tip-zh="github.com/<组织名> 中的准确组织名称"
                             class="cell-input">
-                    </label>
+                    </div>
                     <div class="field-group field-action-end">
                         <button type="submit" id="app-manifest-submit" class="btn-success btn-sm"
                             data-i18n-en="Create & Install on GitHub" data-i18n-zh="跳转 GitHub 一键创建并安装"
@@ -585,7 +657,13 @@
                             <th data-i18n-en="POOL" data-i18n-zh="池">{{ '池' if lang == 'zh' else 'POOL' }}</th>
                             <th class="num" data-i18n-en="CREATED" data-i18n-zh="已建机">{{ '已建机' if lang == 'zh' else 'CREATED' }}</th>
                             <th class="num" data-i18n-en="COMPLETED" data-i18n-zh="已完成">{{ '已完成' if lang == 'zh' else 'COMPLETED' }}</th>
-                            <th class="num" data-i18n-en="FAILOVER" data-i18n-zh="故障转移">{{ '故障转移' if lang == 'zh' else 'FAILOVER' }}</th>
+                            <th class="num">
+                                <span data-i18n-en="FAILOVER" data-i18n-zh="故障转移">{{ '故障转移' if lang == 'zh' else 'FAILOVER' }}</span>
+                                {{ help_mark(
+                                    'Number of times this pool hit quota or Spot stockout and traffic automatically fell over to another zone or pool.',
+                                    '该池遇到配额打满或 Spot 缺货后，自动故障转移到其他可用区或算力池的次数。'
+                                ) }}
+                            </th>
                             <th class="num" data-i18n-en="FAILED" data-i18n-zh="失败">{{ '失败' if lang == 'zh' else 'FAILED' }}</th>
                             <th class="num" data-i18n-en="LAST USED" data-i18n-zh="最近使用">{{ '最近使用' if lang == 'zh' else 'LAST USED' }}</th>
                         </tr>

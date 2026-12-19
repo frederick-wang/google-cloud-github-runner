@@ -28,7 +28,11 @@ class TestAnalyticsService:
             ok, msg = AnalyticsService().probe_database(service_account_email="mgr@example-ctrl.iam.gserviceaccount.com")
         assert ok is False
         assert "gcloud services enable firestore.googleapis.com --project=example-ctrl" in msg
-        assert "gcloud firestore databases create --project=example-ctrl --location=asia-east2 --type=firestore-native" in msg
+        assert "gcloud firestore databases describe --database='(default)' --project=example-ctrl" in msg
+        assert (
+            "gcloud firestore databases create --database='(default)' "
+            "--project=example-ctrl --location=asia-east2 --type=firestore-native"
+        ) in msg
         assert "roles/datastore.user" in msg
 
     def test_record_event_and_ordinary_delete_pruning(self, monkeypatch):
