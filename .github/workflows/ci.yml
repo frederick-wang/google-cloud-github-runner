@@ -31,6 +31,9 @@ jobs:
         run: |
           flake8 --ignore=W292,W503 --max-line-length=127 --show-source --statistics run.py app tests tools/*.py
 
+      - name: 🟨 Check JavaScript syntax
+        run: node --check app/static/js/admin.js
+
       - name: 🧪 Run tests
         run: |
           python -m pytest tests/ --cov

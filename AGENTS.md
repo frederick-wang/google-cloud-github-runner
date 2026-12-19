@@ -108,3 +108,7 @@ Default GitHub triage labels for specs and tickets. See `docs/agents/triage-labe
 ### Domain docs
 
 Single-context repository: root `GLOSSARY.md` and `docs/adr/`. See `docs/agents/domain.md`.
+
+### Worktrees
+
+Create review and consultation worktrees under the sibling `../google-cloud-github-runner-worktrees/` directory. Worktrees under `/tmp` disappeared mid-review on this machine.
