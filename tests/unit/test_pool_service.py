@@ -87,6 +87,27 @@ class TestWeightedSelectionAndCooldowns:
         targets_after_quota = select_targets(pools, "gcp-mid")
         assert [(p.key, z) for p, z in targets_after_quota] == [("p2", "asia-east2-a")]
 
+    def test_wildcard_allowed_templates_matches_all(self):
+        wildcard_pool = PoolConfig(
+            key="p1",
+            project_id="example-proj-1",
+            zones=["asia-east2-a"],
+            weight=50,
+            allowed_templates=["*"],
+        )
+        assert wildcard_pool.allows_template("gcp-slim") is True
+        assert wildcard_pool.allows_template("gcp-std") is True
+        assert [(p.key, z) for p, z in select_targets([wildcard_pool], "gcp-std")] == [("p1", "asia-east2-a")]
+
+        normalized = PoolConfig.from_dict({
+            "key": "p1",
+            "project_id": "example-proj-1",
+            "zones": ["asia-east2-a"],
+            "allowed_templates": ["*", "gcp-slim"],
+        })
+        assert normalized.allowed_templates == []
+        assert normalized.allows_template("gcp-mid") is True
+
 
 class TestPoolStore:
     def test_local_store_roundtrip_and_safe_archival(self, tmp_path):

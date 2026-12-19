@@ -119,17 +119,20 @@ class TestAdminPoolAndInstanceOperations:
                 "csrf_token": csrf,
                 "weight_p1": "70",
                 "zones_p1": "asia-east2-a, asia-east2-b",
-                "templates_p1": "",
+                "templates_p1": "*",
                 "new_key": "p2",
                 "new_project_id": "example-proj-b",
                 "new_zones": "asia-east2-a",
+                "new_templates": "*",
                 "new_weight": "30",
             },
             follow_redirects=True,
         )
         assert resp.status_code == 200
         assert store.get_pool("p1", bypass_cache=True).weight == 70
+        assert store.get_pool("p1", bypass_cache=True).allowed_templates == []
         assert store.get_pool("p2", bypass_cache=True).project_id == "example-proj-b"
+        assert store.get_pool("p2", bypass_cache=True).allowed_templates == []
 
         # Check diagnostics on p1.
         chk = client.post("/admin/pools/p1/check", data={"csrf_token": csrf}, follow_redirects=True)
