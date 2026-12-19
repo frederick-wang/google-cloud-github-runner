@@ -1,29 +1,48 @@
 <!DOCTYPE html>
-<html lang="en">
+<html lang="{{ lang }}" data-lang="{{ lang }}">
 
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <meta name="robots" content="noindex, nofollow">
     <link rel="stylesheet" href="{{ url_for('static', filename='css/default.css') }}">
-    <title>Runner Pool</title>
+    <title>{{ 'Runner 资源池' if lang == 'zh' else 'Runner Pool' }}</title>
 </head>
 
-<body>
+<body class="admin-login-body">
     <main class="container login-box">
-        <h1>Runner Pool</h1>
+        <div class="login-header">
+            <h1 data-i18n-en="Runner Pool" data-i18n-zh="Runner 资源池">{{ 'Runner 资源池' if lang == 'zh' else 'Runner Pool' }}</h1>
+            <button type="button" class="btn-ghost btn-lang" id="lang-toggle"
+                data-tip-en="Switch interface language between English and Chinese"
+                data-tip-zh="在中英文界面之间即时切换">{{ 'EN' if lang == 'zh' else '中文' }}</button>
+        </div>
         {% if locked %}
-        <div class="flash flash-warning">Set ADMIN_PASSWORD (distinct from GOOGLE_CLOUD_PROJECT)</div>
+        <div class="flash flash-warning"
+            data-i18n-en="Set ADMIN_PASSWORD (distinct from GOOGLE_CLOUD_PROJECT) to enable sign-in."
+            data-i18n-zh="请配置与 GOOGLE_CLOUD_PROJECT 不同的 ADMIN_PASSWORD 后再登录。">
+            {{ '请配置与 GOOGLE_CLOUD_PROJECT 不同的 ADMIN_PASSWORD 后再登录。' if lang == 'zh' else 'Set ADMIN_PASSWORD (distinct from GOOGLE_CLOUD_PROJECT) to enable sign-in.' }}
+        </div>
         {% else %}
         {% if error %}
         <div class="flash flash-error">{{ error }}</div>
         {% endif %}
         <form method="post" action="{{ url_for('admin.login') }}" class="login-form">
-            <input type="password" name="password" placeholder="Password" autocomplete="current-password" required autofocus class="cell-input">
-            <button type="submit" class="btn-primary">Sign in</button>
+            <input type="password" name="password"
+                placeholder="{{ '管理密码' if lang == 'zh' else 'Password' }}"
+                data-ph-en="Password" data-ph-zh="管理密码"
+                data-tip-en="Enter the configured ADMIN_PASSWORD to unlock pool controls"
+                data-tip-zh="输入已配置的 ADMIN_PASSWORD 管理密码"
+                autocomplete="current-password" required autofocus class="cell-input">
+            <button type="submit" class="btn-primary"
+                data-i18n-en="Sign in" data-i18n-zh="登录"
+                data-tip-en="Authenticate and open the Runner Pool dashboard"
+                data-tip-zh="验证密码并进入 Runner 资源池管理面板">{{ '登录' if lang == 'zh' else 'Sign in' }}</button>
         </form>
         {% endif %}
     </main>
+    <div id="ui-tooltip" class="ui-tooltip" role="tooltip" hidden></div>
+    <script src="{{ url_for('static', filename='js/admin.js') }}" defer></script>
 </body>
 
 </html>

@@ -1,14 +1,21 @@
+import base64
 import hashlib
 import hmac
 import json
-from unittest.mock import patch
+from unittest.mock import MagicMock, patch
 
 import pytest
 
+from app.clients.gcloud_client import GCloudClient
 from app.services.app_registry import (
+    can_manage_github_apps,
+    invalidate_apps_cache,
     is_multi_app_configured,
+    list_public_apps_metadata,
     load_github_apps,
+    remove_github_app_from_secret,
     resolve_app_for_webhook,
+    upsert_github_app_in_secret,
     validate_installation_id,
 )
 
@@ -123,3 +130,81 @@ class TestAppRegistry:
         )
         assert resp_ok.status_code == 200
         assert mock_service.call_args.kwargs["app_config"].key == "org"
+
+    def test_secret_manager_hot_reload_upsert_remove_and_public_metadata(self, monkeypatch):
+        invalidate_apps_cache()
+        monkeypatch.setenv("GOOGLE_CLOUD_PROJECT", "example-ctrl")
+        monkeypatch.setenv("GITHUB_APPS_SECRET", "github-apps-json")
+        monkeypatch.delenv("GITHUB_APPS_JSON", raising=False)
+        assert can_manage_github_apps() is True
+
+        initial_apps = [
+            {
+                "key": "personal",
+                "app_id": "1001",
+                "installation_id": "5001",
+                "private_key": "SECRET_PEM_1",
+                "webhook_secret": "SECRET_HOOK_1",
+                "runner_group": "",
+            }
+        ]
+        encoded_initial = base64.b64encode(json.dumps(initial_apps).encode("utf-8")).decode("ascii")
+        session = MagicMock()
+
+        def _resp(code, data):
+            r = MagicMock()
+            r.status_code = code
+            r.json.return_value = data
+            r.text = str(data)
+            return r
+
+        session.request.return_value = _resp(200, {"payload": {"data": encoded_initial}})
+
+        with patch.object(GCloudClient, "_get_session", return_value=session):
+            apps1 = load_github_apps()
+            apps2 = load_github_apps()  # served from 60s cache
+            assert len(apps1) == 1 and apps1[0].key == "personal"
+            assert len(apps2) == 1
+            assert session.request.call_count == 1
+
+            meta = list_public_apps_metadata("https://runner.example.com")
+            assert len(meta) == 1
+            assert meta[0]["webhook_url"] == "https://runner.example.com/webhook/personal"
+            assert meta[0]["manage_url"] == "https://github.com/settings/installations/5001"
+            assert "private_key" not in meta[0] and "webhook_secret" not in meta[0]
+
+            # Upsert second app -> writes new Secret Manager version & updates cache.
+            session.request.side_effect = [
+                _resp(200, {"payload": {"data": encoded_initial}}),
+                _resp(200, {"name": "projects/example-ctrl/secrets/github-apps-json/versions/2"}),
+            ]
+            updated = upsert_github_app_in_secret(
+                {
+                    "key": "org2",
+                    "app_id": "2002",
+                    "installation_id": "6002",
+                    "private_key": "PEM_2",
+                    "webhook_secret": "HOOK_2",
+                }
+            )
+            assert [a.key for a in updated] == ["personal", "org2"]
+            add_call = session.request.call_args_list[-1]
+            assert add_call.args[0] == "POST"
+            assert add_call.args[1].endswith("/secrets/github-apps-json:addVersion")
+
+            # Remove org2 succeeds; removing last remaining app is refused.
+            encoded_two = base64.b64encode(
+                json.dumps([a.to_secret_dict() for a in updated]).encode("utf-8")
+            ).decode("ascii")
+            session.request.side_effect = [
+                _resp(200, {"payload": {"data": encoded_two}}),
+                _resp(200, {"name": "projects/example-ctrl/secrets/github-apps-json/versions/3"}),
+            ]
+            after_remove = remove_github_app_from_secret("org2")
+            assert [a.key for a in after_remove] == ["personal"]
+
+            session.request.side_effect = [_resp(200, {"payload": {"data": encoded_initial}})]
+            with pytest.raises(ValueError, match="last remaining"):
+                remove_github_app_from_secret("personal")
+
+        invalidate_apps_cache()

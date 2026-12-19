@@ -64,13 +64,22 @@ class AnalyticsService:
     def _documents_url(self):
         return f"{FIRESTORE_API_BASE}/projects/{self.project_id}/databases/(default)/documents"
 
-    def setup_command(self):
-        return (
-            f"gcloud firestore databases create --project={self.project_id} "
-            f"--location={self.region} --type=firestore-native"
-        )
+    def setup_command(self, service_account_email=None):
+        cmds = [
+            f"gcloud services enable firestore.googleapis.com --project={self.project_id}",
+            (
+                f"gcloud firestore databases create --project={self.project_id} "
+                f"--location={self.region} --type=firestore-native"
+            ),
+        ]
+        if service_account_email:
+            cmds.append(
+                f"gcloud projects add-iam-policy-binding {self.project_id} "
+                f"--member=serviceAccount:{service_account_email} --role=roles/datastore.user"
+            )
+        return " && ".join(cmds)
 
-    def probe_database(self):
+    def probe_database(self, service_account_email=None):
         """Check whether the (default) Firestore Native database is reachable."""
         if not self.project_id:
             return False, "GOOGLE_CLOUD_PROJECT is not set"
@@ -82,9 +91,10 @@ class AnalyticsService:
             return False, f"Firestore unreachable: {e}"
         if resp.status_code == 200:
             return True, ""
+        cmd = self.setup_command(service_account_email=service_account_email)
         if resp.status_code == 404:
-            return False, self.setup_command()
-        return False, f"Firestore error ({resp.status_code}): {self.setup_command()}"
+            return False, cmd
+        return False, f"Firestore error ({resp.status_code}): {cmd}"
 
     def record_event(self, event):
         """Record a runner lifecycle event non-fatally and prune periodically via free DELETE."""

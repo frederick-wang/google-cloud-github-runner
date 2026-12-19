@@ -1,35 +1,103 @@
 <!DOCTYPE html>
-<html lang="en">
+<html lang="{{ lang }}" data-lang="{{ lang }}">
+
+{% macro help_mark(tip_en, tip_zh) -%}
+<span class="help-mark" role="button" tabindex="0" aria-label="Help"
+    data-tip-en="{{ tip_en }}" data-tip-zh="{{ tip_zh }}"><svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="8" cy="8" r="6.25"/><path d="M6.2 6.3a1.9 1.9 0 0 1 3.6.6c0 1.2-1.8 1.4-1.8 2.5"/><circle cx="8" cy="11.7" r="0.6" fill="currentColor" stroke="none"/></svg></span>
+{%- endmacro %}
 
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <meta name="robots" content="noindex, nofollow">
     <link rel="stylesheet" href="{{ url_for('static', filename='css/default.css') }}">
-    <title>Runner Pool</title>
+    <title>{{ 'Runner 资源池' if lang == 'zh' else 'Runner Pool' }}</title>
 </head>
 
-<body class="admin-body">
+<body class="admin-body"
+    data-csrf="{{ csrf_token }}"
+    data-state-url="{{ url_for('admin.api_state') }}"
+    data-preflight-url="{{ url_for('admin.preflight_pool') }}"
+    data-manifest-url="{{ url_for('admin.create_app_manifest') }}"
+    data-delete-url="{{ url_for('admin.delete_instance') }}"
+    data-cp-project="{{ control_plane_project }}"
+    data-cp-region="{{ control_plane_region }}"
+    data-cp-sa="{{ control_plane_sa }}"
+    data-is-persistent="{{ '1' if is_persistent else '0' }}">
     <main class="container container-wide">
         <header class="admin-header">
-            <h1>Runner Pool</h1>
+            <div class="header-title-group">
+                <h1 data-i18n-en="Runner Pool" data-i18n-zh="Runner 资源池">{{ 'Runner 资源池' if lang == 'zh' else 'Runner Pool' }}</h1>
+                <div class="header-metrics">
+                    <span class="metric" id="metric-active-wrap">
+                        <span data-i18n-en="Active" data-i18n-zh="运行中">{{ '运行中' if lang == 'zh' else 'Active' }}</span>
+                        <strong id="metric-active" class="metric-val">{{ active_count }}</strong>
+                    </span>
+                    <span class="metric" id="metric-pending-wrap">
+                        <span data-i18n-en="Pending" data-i18n-zh="排队中">{{ '排队中' if lang == 'zh' else 'Pending' }}</span>
+                        <strong id="metric-pending" class="metric-val">{{ pending_count }}</strong>
+                        {{ help_mark(
+                            'In-flight GCE create operations plus queued job retries awaiting the next reconcile pass.',
+                            '正在建机中的 GCE 异步操作与等待下一轮对账重试的排队作业总数。'
+                        ) }}
+                    </span>
+                    <span class="metric metric-sync" id="sync-age"
+                        data-i18n-en="Just updated" data-i18n-zh="刚刚更新">{{ '刚刚更新' if lang == 'zh' else 'Just updated' }}</span>
+                </div>
+            </div>
+
             <div class="admin-toolbar">
-                <span class="metric">Active {{ active_count }}</span>
-                <span class="metric">Pending {{ pending_count }}</span>
-                <form method="post" action="{{ url_for('admin.toggle_analytics') }}" class="inline-form">
-                    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
-                    <button type="submit" class="btn-ghost {{ 'btn-active' if analytics_enabled else '' }}">
-                        Analytics: {{ 'On' if analytics_enabled else 'Off' }}
+                <div class="toolbar-group">
+                    <button type="button" id="auto-refresh-toggle" class="btn-ghost btn-active"
+                        data-tip-en="Toggle 10-second live refresh. Automatically pauses while editing or when this tab is hidden so Cloud Run can still scale to zero."
+                        data-tip-zh="开关 10 秒局部自动刷新。编辑表单或切到后台标签页时会自动暂停，避免冲掉输入并保持 Cloud Run 空闲缩容。">
+                        <span class="live-dot" aria-hidden="true"></span>
+                        <span id="auto-refresh-label" data-i18n-en="Auto 10s" data-i18n-zh="自动 10s">{{ '自动 10s' if lang == 'zh' else 'Auto 10s' }}</span>
                     </button>
-                </form>
-                <form method="post" action="{{ url_for('admin.trigger_reconcile') }}" class="inline-form">
-                    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
-                    <button type="submit" class="btn-ghost">Reconcile</button>
-                </form>
-                <form method="post" action="{{ url_for('admin.logout') }}" class="inline-form">
-                    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
-                    <button type="submit" class="btn-ghost">Sign out</button>
-                </form>
+                    <button type="button" id="manual-refresh-btn" class="btn-ghost btn-icon" aria-label="Refresh"
+                        data-tip-en="Refresh live quotas, VMs, and analytics right now"
+                        data-tip-zh="立即拉取最新配额、运行中 VM 与统计数据">
+                        <svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M13.5 8a5.5 5.5 0 1 1-1.4-3.7"/><path d="M13.5 2.5v2.7h-2.7"/></svg>
+                    </button>
+                </div>
+
+                <div class="toolbar-group">
+                    <form method="post" action="{{ url_for('admin.toggle_analytics') }}" class="inline-form">
+                        <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+                        <button type="submit" id="analytics-toggle-btn" class="btn-ghost {{ 'btn-active' if analytics_enabled else '' }}"
+                            data-tip-en="Toggle optional Firestore analytics. Stored only in the control-plane project's free-tier (default) database to aggregate all worker pools at $0 cost."
+                            data-tip-zh="开关可选的 Firestore 统计功能。仅写入控制面项目的免费层 (default) 数据库并汇总所有账号池数据，Worker 项目无需开通。">
+                            <span data-i18n-en="Analytics:" data-i18n-zh="统计:">{{ '统计:' if lang == 'zh' else 'Analytics:' }}</span>
+                            <span id="analytics-state-text"
+                                data-i18n-en="{{ 'On' if analytics_enabled else 'Off' }}"
+                                data-i18n-zh="{{ '开' if analytics_enabled else '关' }}">{{ ('开' if analytics_enabled else '关') if lang == 'zh' else ('On' if analytics_enabled else 'Off') }}</span>
+                        </button>
+                    </form>
+                    {{ help_mark(
+                        'Worker projects only provide GCE compute. The single control-plane Cloud Run writes unified dispatch events into its own free-tier Firestore database, so secondary accounts need no Firestore setup.',
+                        'Worker 项目只提供算力。控制面会在每次调度与回收时把带池子标记的事件统一写入自己项目的免费层 Firestore，因此第二个及后续 Google 账号都不需要配置 Firestore。'
+                    ) }}
+                    <form method="post" action="{{ url_for('admin.trigger_reconcile') }}" class="inline-form">
+                        <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+                        <button type="submit" class="btn-ghost"
+                            data-i18n-en="Reconcile" data-i18n-zh="立即对账"
+                            data-tip-en="Immediately sweep queued GitHub jobs across all configured Apps and spawn missing runner VMs"
+                            data-tip-zh="立即扫描所有已接入 GitHub App 的排队作业并补建缺失的 Runner VM">{{ '立即对账' if lang == 'zh' else 'Reconcile' }}</button>
+                    </form>
+                </div>
+
+                <div class="toolbar-group">
+                    <button type="button" id="lang-toggle" class="btn-ghost btn-lang"
+                        data-tip-en="Switch interface language between English and Chinese"
+                        data-tip-zh="在中英文界面之间即时切换">{{ 'EN' if lang == 'zh' else '中文' }}</button>
+                    <form method="post" action="{{ url_for('admin.logout') }}" class="inline-form">
+                        <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+                        <button type="submit" class="btn-ghost"
+                            data-i18n-en="Sign out" data-i18n-zh="退出"
+                            data-tip-en="Clear the current admin session and return to sign-in"
+                            data-tip-zh="清除当前登录会话并返回登录页">{{ '退出' if lang == 'zh' else 'Sign out' }}</button>
+                    </form>
+                </div>
             </div>
         </header>
 
@@ -37,189 +105,555 @@
         {% if messages %}
         <div class="flash-stack">
             {% for category, msg in messages %}
-            <div class="flash flash-{{ category }}">{{ msg }}</div>
+            <div class="flash flash-{{ category }}">
+                <span class="flash-text">{{ msg }}</span>
+                {% if 'gcloud firestore databases create' in msg %}
+                <button type="button" class="btn-ghost btn-xs copy-btn" data-copy-text="{{ firestore_setup_cmd }}"
+                    data-i18n-en="Copy setup commands" data-i18n-zh="复制开通命令"
+                    data-tip-en="Copy the full Firestore API, database, and IAM commands to clipboard"
+                    data-tip-zh="复制完整的 Firestore API 开通、建库与 IAM 授权命令">{{ '复制开通命令' if lang == 'zh' else 'Copy setup commands' }}</button>
+                {% endif %}
+            </div>
             {% endfor %}
         </div>
         {% endif %}
         {% endwith %}
 
-        <form method="post" action="{{ url_for('admin.save_pools') }}">
-            <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
-            <table class="data-table">
-                <thead>
-                    <tr>
-                        <th>POOL</th>
-                        <th>PROJECT</th>
-                        <th>ZONES</th>
-                        <th class="num">CPU</th>
-                        <th class="num">SSD (GB)</th>
-                        <th>TEMPLATES</th>
-                        <th class="num">WEIGHT</th>
-                        <th>STATE</th>
-                        <th class="actions"></th>
-                    </tr>
-                </thead>
-                <tbody>
-                    {% for row in pool_rows %}
-                    <tr>
-                        <td class="mono">{{ row.pool.key }}</td>
-                        <td class="mono">{{ row.pool.project_id }}</td>
-                        <td>
-                            <input type="text" name="zones_{{ row.pool.key }}"
-                                value="{{ row.pool.zones | join(', ') }}" class="cell-input cell-zones">
-                        </td>
-                        <td class="num mono">{{ row.cpu_text }}</td>
-                        <td class="num mono">{{ row.ssd_text }}</td>
-                        <td>
-                            <input type="text" name="templates_{{ row.pool.key }}"
-                                value="{{ row.pool.allowed_templates | join(', ') }}"
-                                placeholder="*" class="cell-input cell-templates">
-                        </td>
-                        <td class="num">
-                            <input type="number" name="weight_{{ row.pool.key }}"
-                                value="{{ row.pool.weight }}" min="0" max="1000" class="cell-input cell-weight num">
-                        </td>
-                        <td><span class="pill {{ row.state_class }}">{{ row.state_label }}</span></td>
-                        <td class="actions">
-                            <button type="submit" formaction="{{ url_for('admin.check_pool', key=row.pool.key) }}"
-                                class="btn-link">Check</button>
-                            <button type="submit" formaction="{{ url_for('admin.toggle_pool', key=row.pool.key) }}"
-                                class="btn-link">{{ 'Resume' if (row.pool.archived or not row.pool.enabled) else 'Pause' }}</button>
-                            {% if is_persistent %}
-                            <button type="submit" formaction="{{ url_for('admin.remove_pool', key=row.pool.key) }}"
-                                class="btn-link btn-danger-link"
-                                onclick="return confirm('{{ 'Archive' if row.vm_count > 0 else 'Remove' }} pool {{ row.pool.key }}?')">
-                                {{ 'Archive' if row.vm_count > 0 else 'Remove' }}
-                            </button>
-                            {% endif %}
-                        </td>
-                    </tr>
-                    {% endfor %}
-                    {% if is_persistent %}
-                    <tr class="add-row">
-                        <td><input type="text" name="new_key" placeholder="key" class="cell-input cell-key"></td>
-                        <td><input type="text" name="new_project_id" placeholder="project-id" class="cell-input cell-project"></td>
-                        <td><input type="text" name="new_zones" placeholder="asia-east2-a, asia-east2-b" class="cell-input cell-zones"></td>
-                        <td class="num mono">—</td>
-                        <td class="num mono">—</td>
-                        <td><input type="text" name="new_templates" placeholder="*" class="cell-input cell-templates"></td>
-                        <td class="num"><input type="number" name="new_weight" value="50" min="0" max="1000" class="cell-input cell-weight num"></td>
-                        <td></td>
-                        <td class="actions"><button type="submit" class="btn-success btn-sm">Save</button></td>
-                    </tr>
-                    {% endif %}
-                </tbody>
-            </table>
-        </form>
+        <section class="panel-section panel-section-first">
+            <div class="section-bar">
+                <div class="section-title-group">
+                    <h2 data-i18n-en="Worker Pools" data-i18n-zh="Worker 算力池">{{ 'Worker 算力池' if lang == 'zh' else 'Worker Pools' }}</h2>
+                    <span id="dirty-badge" class="pill state-cooldown" hidden
+                        data-i18n-en="Unsaved changes · auto-refresh paused"
+                        data-i18n-zh="有未保存修改 · 已暂停自动刷新">{{ '有未保存修改 · 已暂停自动刷新' if lang == 'zh' else 'Unsaved changes · auto-refresh paused' }}</span>
+                </div>
+                {% if is_persistent %}
+                <div class="section-actions">
+                    <button type="button" id="discard-pools-btn" class="btn-ghost btn-sm" hidden
+                        data-i18n-en="Discard" data-i18n-zh="放弃修改"
+                        data-tip-en="Revert unsaved edits to weights, zones, and templates"
+                        data-tip-zh="放弃当前尚未保存的权重、可用区与模板修改">{{ '放弃修改' if lang == 'zh' else 'Discard' }}</button>
+                    <button type="submit" form="pools-edit-form" id="save-pools-btn" class="btn-success btn-sm"
+                        data-i18n-en="Save changes" data-i18n-zh="保存更改"
+                        data-tip-en="Save weight, zone, and template edits for existing pools to GCS pools.json"
+                        data-tip-zh="将现有池子的权重、可用区与模板改动持久化保存到 GCS pools.json">{{ '保存更改' if lang == 'zh' else 'Save changes' }}</button>
+                    <button type="button" id="toggle-add-pool-btn" class="btn-ghost btn-sm" aria-expanded="false" aria-controls="add-pool-drawer"
+                        data-i18n-en="+ Add pool" data-i18n-zh="+ 接入新池"
+                        data-tip-en="Open the guided 3-step workflow to connect another GCP project via keyless IAM"
+                        data-tip-zh="展开 3 步引导抽屉，通过无密钥跨项目 IAM 接入新的 Google 账号 / GCP 项目">{{ '+ 接入新池' if lang == 'zh' else '+ Add pool' }}</button>
+                </div>
+                {% endif %}
+            </div>
 
-        <section class="panel-section">
-            <table class="data-table">
-                <thead>
-                    <tr>
-                        <th>INSTANCE</th>
-                        <th>POOL</th>
-                        <th>ZONE</th>
-                        <th>TEMPLATE</th>
-                        <th>REPO</th>
-                        <th>APP</th>
-                        <th>STATUS</th>
-                        <th class="num">AGE</th>
-                        <th class="actions"></th>
-                    </tr>
-                </thead>
-                <tbody>
-                    {% for vm in instances %}
-                    <tr>
-                        <td class="mono">{{ vm.name }}</td>
-                        <td class="mono">{{ vm.pool_key }}</td>
-                        <td class="mono">{{ vm.zone }}</td>
-                        <td class="mono">{{ vm.labels.get('gha-runner', '—') }}</td>
-                        <td class="mono">{{ vm.labels.get('gha-owner', '') }}{{ '/' if vm.labels.get('gha-owner') else '' }}{{ vm.labels.get('gha-repo', '—') }}</td>
-                        <td class="mono">{{ vm.labels.get('gha-app', 'default') }}</td>
-                        <td><span class="pill state-active">{{ vm.status }}</span></td>
-                        <td class="num mono">{{ vm.age }}</td>
-                        <td class="actions">
-                            <form method="post" action="{{ url_for('admin.delete_instance') }}" class="inline-form"
-                                onsubmit="return confirm('Terminate {{ vm.name }}?')">
-                                <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
-                                <input type="hidden" name="pool_key" value="{{ vm.pool_key }}">
-                                <input type="hidden" name="zone" value="{{ vm.zone }}">
-                                <input type="hidden" name="instance_name" value="{{ vm.name }}">
-                                <button type="submit" class="btn-link btn-danger-link">Delete</button>
-                            </form>
-                        </td>
-                    </tr>
-                    {% else %}
-                    <tr>
-                        <td colspan="9" class="empty-row">No active instances</td>
-                    </tr>
-                    {% endfor %}
-                </tbody>
-            </table>
-        </section>
+            <form id="pools-edit-form" method="post" action="{{ url_for('admin.save_pools') }}">
+                <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+                <div class="table-scroll">
+                    <table class="data-table data-table-responsive" id="pools-table">
+                        <thead>
+                            <tr>
+                                <th data-i18n-en="POOL" data-i18n-zh="池标识">{{ '池标识' if lang == 'zh' else 'POOL' }}</th>
+                                <th data-i18n-en="PROJECT" data-i18n-zh="GCP 项目">{{ 'GCP 项目' if lang == 'zh' else 'PROJECT' }}</th>
+                                <th>
+                                    <span data-i18n-en="ZONES" data-i18n-zh="可用区">{{ '可用区' if lang == 'zh' else 'ZONES' }}</span>
+                                    {{ help_mark(
+                                        'Same-region GCE zones tried in order. If one zone hits Spot stockout, it cools down for 90s while traffic fails over to the next zone.',
+                                        '同一区域内的 GCE 可用区列表。某个可用区 Spot 缺货时会进入 90 秒冷却，自动故障转移到下一个可用区。'
+                                    ) }}
+                                </th>
+                                <th class="num">
+                                    <span data-i18n-en="CPU" data-i18n-zh="CPU 配额">{{ 'CPU 配额' if lang == 'zh' else 'CPU' }}</span>
+                                    {{ help_mark(
+                                        'Live Compute Engine CPUS_ALL_REGIONS usage / limit for this worker project.',
+                                        '该项目实时 Compute Engine 全局 vCPU 已用 / 上限配额。'
+                                    ) }}
+                                </th>
+                                <th class="num">
+                                    <span data-i18n-en="SSD (GB)" data-i18n-zh="SSD (GB)">SSD (GB)</span>
+                                    {{ help_mark(
+                                        'Live regional SSD_TOTAL_GB usage / limit in this pool region.',
+                                        '该池所在区域的 SSD 磁盘已用 / 上限配额（GB）。'
+                                    ) }}
+                                </th>
+                                <th>
+                                    <span data-i18n-en="TEMPLATES" data-i18n-zh="模板白名单">{{ '模板白名单' if lang == 'zh' else 'TEMPLATES' }}</span>
+                                    {{ help_mark(
+                                        'Optional comma-separated runs-on template filter (e.g. gcp-slim, gcp-mid). Leave empty or * to allow all templates.',
+                                        '可选的 runs-on 模板白名单（逗号分隔）。留空或填 * 表示允许承接所有模板。'
+                                    ) }}
+                                </th>
+                                <th class="num">
+                                    <span data-i18n-en="WEIGHT" data-i18n-zh="分流权重">{{ '分流权重' if lang == 'zh' else 'WEIGHT' }}</span>
+                                    {{ help_mark(
+                                        'Proportional dispatch share (1-1000). Set 0 for a Standby spillover pool used only when all positive-weight pools are full or cooling down.',
+                                        '按比例分配作业的权重（1-1000）。设为 0 表示备胎待命池，仅在所有正权重池配额打满或冷却时才启用。'
+                                    ) }}
+                                </th>
+                                <th>
+                                    <span data-i18n-en="STATE" data-i18n-zh="状态">{{ '状态' if lang == 'zh' else 'STATE' }}</span>
+                                    {{ help_mark(
+                                        'Active: weighted routing. Standby: weight 0 spillover. Cooldown: temporary 90s backoff. Paused: stops new jobs while running VMs still clean up. Archived: retired with active VMs draining.',
+                                        '运行中：正常按权重接单；备胎待命：权重为 0 仅兜底；冷却：配额满或 Spot 缺货后 90 秒退避；已暂停：不再接新单，旧 VM 跑完仍自动回收；已归档：退役并等待旧机排空。'
+                                    ) }}
+                                </th>
+                                <th class="actions"></th>
+                            </tr>
+                        </thead>
+                        <tbody>
+                            {% for row in pool_rows %}
+                            <tr data-pool-row="{{ row.pool.key }}">
+                                <td class="mono cell-strong" data-label-en="Pool" data-label-zh="池标识" data-label="{{ '池标识' if lang == 'zh' else 'Pool' }}">{{ row.pool.key }}</td>
+                                <td class="mono" data-label-en="Project" data-label-zh="GCP 项目" data-label="{{ 'GCP 项目' if lang == 'zh' else 'Project' }}">{{ row.pool.project_id }}</td>
+                                <td data-label-en="Zones" data-label-zh="可用区" data-label="{{ '可用区' if lang == 'zh' else 'Zones' }}">
+                                    <input type="text" name="zones_{{ row.pool.key }}"
+                                        value="{{ row.pool.zones | join(', ') }}"
+                                        data-initial="{{ row.pool.zones | join(', ') }}"
+                                        data-tip-en="Comma-separated same-region zones for {{ row.pool.key }}"
+                                        data-tip-zh="为 {{ row.pool.key }} 配置同区域可用区，逗号分隔"
+                                        class="cell-input cell-zones pool-editable">
+                                </td>
+                                <td class="num mono" data-pool-cpu="{{ row.pool.key }}" data-label-en="CPU" data-label-zh="CPU 配额" data-label="{{ 'CPU 配额' if lang == 'zh' else 'CPU' }}">{{ row.cpu_text }}</td>
+                                <td class="num mono" data-pool-ssd="{{ row.pool.key }}" data-label-en="SSD (GB)" data-label-zh="SSD (GB)" data-label="SSD (GB)">{{ row.ssd_text }}</td>
+                                <td data-label-en="Templates" data-label-zh="模板白名单" data-label="{{ '模板白名单' if lang == 'zh' else 'Templates' }}">
+                                    <input type="text" name="templates_{{ row.pool.key }}"
+                                        value="{{ row.pool.allowed_templates | join(', ') }}"
+                                        data-initial="{{ row.pool.allowed_templates | join(', ') }}"
+                                        placeholder="*"
+                                        data-tip-en="Allowed templates for {{ row.pool.key }}; empty or * allows all"
+                                        data-tip-zh="限制 {{ row.pool.key }} 允许承接的模板；留空或 * 表示不限制"
+                                        class="cell-input cell-templates pool-editable">
+                                </td>
+                                <td class="num" data-label-en="Weight" data-label-zh="分流权重" data-label="{{ '分流权重' if lang == 'zh' else 'Weight' }}">
+                                    <input type="number" name="weight_{{ row.pool.key }}"
+                                        value="{{ row.pool.weight }}"
+                                        data-initial="{{ row.pool.weight }}"
+                                        min="0" max="1000"
+                                        data-tip-en="Routing weight (0 = Standby spillover, 1-1000 = weighted share)"
+                                        data-tip-zh="分流权重（0 为备胎待命，1-1000 按比例分流）"
+                                        class="cell-input cell-weight num pool-editable">
+                                </td>
+                                <td data-label-en="State" data-label-zh="状态" data-label="{{ '状态' if lang == 'zh' else 'State' }}">
+                                    <span class="pill {{ row.state_class }}" data-pool-state="{{ row.pool.key }}"
+                                        data-i18n-en="{{ row.state_label_en }}" data-i18n-zh="{{ row.state_label_zh }}">{{ row.state_label_zh if lang == 'zh' else row.state_label_en }}</span>
+                                </td>
+                                <td class="actions" data-label-en="Actions" data-label-zh="操作" data-label="{{ '操作' if lang == 'zh' else 'Actions' }}">
+                                    <button type="submit" formaction="{{ url_for('admin.check_pool', key=row.pool.key) }}"
+                                        class="btn-link"
+                                        data-i18n-en="Check" data-i18n-zh="自检"
+                                        data-tip-en="Live-test cross-project IAM, quota API, regional templates, and zone access for {{ row.pool.key }}"
+                                        data-tip-zh="实测 {{ row.pool.key }} 的跨项目 IAM、配额读取、区域模板与可用区权限">{{ '自检' if lang == 'zh' else 'Check' }}</button>
+                                    <button type="submit" formaction="{{ url_for('admin.toggle_pool', key=row.pool.key) }}"
+                                        class="btn-link"
+                                        data-pool-toggle="{{ row.pool.key }}"
+                                        data-i18n-en="{{ 'Resume' if (row.pool.archived or not row.pool.enabled) else 'Pause' }}"
+                                        data-i18n-zh="{{ '恢复' if (row.pool.archived or not row.pool.enabled) else '暂停' }}"
+                                        data-tip-en="{{ 'Re-enable dispatching new jobs to ' + row.pool.key if (row.pool.archived or not row.pool.enabled) else 'Pause new dispatches to ' + row.pool.key + ' without interrupting running VMs' }}"
+                                        data-tip-zh="{{ '恢复向 ' + row.pool.key + ' 分配新作业' if (row.pool.archived or not row.pool.enabled) else '暂停向 ' + row.pool.key + ' 派发新作业，运行中 VM 不受影响' }}">{{ ('恢复' if (row.pool.archived or not row.pool.enabled) else '暂停') if lang == 'zh' else ('Resume' if (row.pool.archived or not row.pool.enabled) else 'Pause') }}</button>
+                                    {% if is_persistent %}
+                                    <button type="submit" formaction="{{ url_for('admin.remove_pool', key=row.pool.key) }}"
+                                        class="btn-link btn-danger-link"
+                                        data-pool-remove="{{ row.pool.key }}"
+                                        data-confirm-en="{{ ('Archive' if row.vm_count > 0 else 'Remove') + ' pool ' + row.pool.key + '?' }}"
+                                        data-confirm-zh="{{ ('归档' if row.vm_count > 0 else '移除') + '池 ' + row.pool.key + '？' }}"
+                                        data-i18n-en="{{ 'Archive' if row.vm_count > 0 else 'Remove' }}"
+                                        data-i18n-zh="{{ '归档' if row.vm_count > 0 else '移除' }}"
+                                        data-tip-en="{{ 'Retire ' + row.pool.key + ' safely while active VMs finish and auto-delete' if row.vm_count > 0 else 'Remove ' + row.pool.key + ' from pools.json (0 active VMs)' }}"
+                                        data-tip-zh="{{ row.pool.key + ' 当前有运行中 VM，点击将安全归档并保留清理映射' if row.vm_count > 0 else '从 pools.json 移除 ' + row.pool.key + '（当前无运行中 VM）' }}">{{ ('归档' if row.vm_count > 0 else '移除') if lang == 'zh' else ('Archive' if row.vm_count > 0 else 'Remove') }}</button>
+                                    {% endif %}
+                                </td>
+                            </tr>
+                            {% else %}
+                            <tr>
+                                <td colspan="9" class="empty-row"
+                                    data-i18n-en="No worker pools configured yet"
+                                    data-i18n-zh="尚未配置任何 Worker 算力池">{{ '尚未配置任何 Worker 算力池' if lang == 'zh' else 'No worker pools configured yet' }}</td>
+                            </tr>
+                            {% endfor %}
+                        </tbody>
+                    </table>
+                </div>
+            </form>
 
-        {% if analytics_enabled %}
-        <section class="panel-section">
-            {% if analytics_error %}
-            <div class="flash flash-error">{{ analytics_error }}</div>
-            {% elif analytics_summary %}
-            <table class="data-table">
-                <thead>
-                    <tr>
-                        <th>POOL</th>
-                        <th class="num">CREATED</th>
-                        <th class="num">COMPLETED</th>
-                        <th class="num">FAILOVER</th>
-                        <th class="num">FAILED</th>
-                        <th class="num">LAST USED</th>
-                    </tr>
-                </thead>
-                <tbody>
-                    {% for row in analytics_summary.by_pool %}
-                    <tr>
-                        <td class="mono">{{ row.pool_key }}</td>
-                        <td class="num mono">{{ row.created }}</td>
-                        <td class="num mono">{{ row.completed }}</td>
-                        <td class="num mono">{{ row.failover }}</td>
-                        <td class="num mono">{{ row.failed }}</td>
-                        <td class="num mono">{{ row.last_used_at[:19].replace('T', ' ') if row.last_used_at else '—' }}</td>
-                    </tr>
-                    {% else %}
-                    <tr><td colspan="6" class="empty-row">No recorded events</td></tr>
-                    {% endfor %}
-                </tbody>
-            </table>
+            {% if is_persistent %}
+            <div id="add-pool-drawer" class="onboarding-drawer" hidden>
+                <div class="drawer-header">
+                    <div class="drawer-title-group">
+                        <h3 data-i18n-en="Connect Worker Project (Keyless IAM)" data-i18n-zh="接入新的 Worker 项目（无密钥 IAM）">{{ '接入新的 Worker 项目（无密钥 IAM）' if lang == 'zh' else 'Connect Worker Project (Keyless IAM)' }}</h3>
+                        {{ help_mark(
+                            'No service-account JSON key is created or uploaded. The control-plane Cloud Run service account authenticates directly into the worker project via roles/compute.instanceAdmin.v1 and local roles/iam.serviceAccountUser.',
+                            '全程无需生成或上传 JSON 私钥。控制面的 Cloud Run 服务账号直接通过跨项目 IAM 角色（roles/compute.instanceAdmin.v1 与本地 VM SA 的 roles/iam.serviceAccountUser）操作目标项目的 VM。'
+                        ) }}
+                    </div>
+                    <span class="mono sa-chip" id="cp-sa-chip">{{ control_plane_sa }}</span>
+                </div>
 
-            <table class="data-table data-table-spaced">
-                <thead>
-                    <tr>
-                        <th>TIME</th>
-                        <th>POOL</th>
-                        <th>ZONE</th>
-                        <th>TEMPLATE</th>
-                        <th>REPO</th>
-                        <th>OUTCOME</th>
-                        <th>REASON</th>
-                    </tr>
-                </thead>
-                <tbody>
-                    {% for ev in analytics_summary.recent %}
-                    <tr>
-                        <td class="mono">{{ ev.created_at[:19].replace('T', ' ') if ev.created_at else '—' }}</td>
-                        <td class="mono">{{ ev.pool_key or '—' }}</td>
-                        <td class="mono">{{ ev.zone or '—' }}</td>
-                        <td class="mono">{{ ev.template or '—' }}</td>
-                        <td class="mono">{{ ev.repo or '—' }}</td>
-                        <td><span class="pill">{{ ev.outcome or '—' }}</span></td>
-                        <td class="mono">{{ ev.reason or '' }}</td>
-                    </tr>
-                    {% endfor %}
-                </tbody>
-            </table>
+                <form id="add-pool-form" method="post" action="{{ url_for('admin.add_pool') }}">
+                    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+                    <div class="onboarding-fields">
+                        <label class="field-group">
+                            <span class="field-label" data-i18n-en="Pool Key" data-i18n-zh="池标识">{{ '池标识' if lang == 'zh' else 'Pool Key' }}</span>
+                            <input type="text" id="new-key-input" name="new_key" required
+                                placeholder="p3" data-ph-en="p3" data-ph-zh="p3"
+                                data-tip-en="Short lowercase pool ID embedded in runner VM names (e.g. p3 -> gcp-runner-p3-...)"
+                                data-tip-zh="简短小写池标识，会写入 VM 名称用于回收定位（如 p3 -> gcp-runner-p3-...）"
+                                class="cell-input">
+                        </label>
+                        <label class="field-group field-grow">
+                            <span class="field-label" data-i18n-en="Worker Project ID" data-i18n-zh="目标 GCP Project ID">{{ '目标 GCP Project ID' if lang == 'zh' else 'Worker Project ID' }}</span>
+                            <input type="text" id="new-project-input" name="new_project_id" required
+                                placeholder="my-worker-project-id" data-ph-en="my-worker-project-id" data-ph-zh="my-worker-project-id"
+                                data-tip-en="GCP Project ID under the new Google account; step 1 and step 2 snippets below update live as you type"
+                                data-tip-zh="新 Google 账号下的 GCP Project ID；输入时下方第 1、2 步命令会自动同步填入"
+                                class="cell-input">
+                        </label>
+                        <label class="field-group field-grow">
+                            <span class="field-label" data-i18n-en="Zones" data-i18n-zh="同区域可用区">{{ '同区域可用区' if lang == 'zh' else 'Zones' }}</span>
+                            <input type="text" id="new-zones-input" name="new_zones" required
+                                value="{{ control_plane_region }}-a, {{ control_plane_region }}-b, {{ control_plane_region }}-c"
+                                data-tip-en="Comma-separated zones in the same GCP region for Spot failover"
+                                data-tip-zh="同区域可用区列表（逗号分隔），用于在 Spot 缺货时自动跨区回退"
+                                class="cell-input">
+                        </label>
+                        <label class="field-group">
+                            <span class="field-label" data-i18n-en="Templates" data-i18n-zh="模板白名单">{{ '模板白名单' if lang == 'zh' else 'Templates' }}</span>
+                            <input type="text" id="new-templates-input" name="new_templates"
+                                placeholder="*" data-ph-en="*" data-ph-zh="*"
+                                data-tip-en="Optional template whitelist; leave blank or * for all templates"
+                                data-tip-zh="可选模板白名单；留空或 * 表示允许所有模板"
+                                class="cell-input">
+                        </label>
+                        <label class="field-group field-narrow">
+                            <span class="field-label" data-i18n-en="Weight" data-i18n-zh="初始权重">{{ '初始权重' if lang == 'zh' else 'Weight' }}</span>
+                            <input type="number" id="new-weight-input" name="new_weight" value="50" min="0" max="1000"
+                                data-tip-en="Initial routing weight (0 = Standby spillover, 1-1000 = weighted share)"
+                                data-tip-zh="初始分流权重（0 为备胎待命，1-1000 按比例分流）"
+                                class="cell-input num">
+                        </label>
+                    </div>
+
+                    <div class="onboarding-steps">
+                        <div class="step-card">
+                            <div class="step-head">
+                                <span class="step-title" data-i18n-en="1. Enable APIs & share custom runner image" data-i18n-zh="1. 开通目标项目 API 并共享控制面镜像">{{ '1. 开通目标项目 API 并共享控制面镜像' if lang == 'zh' else '1. Enable APIs & share custom runner image' }}</span>
+                                <button type="button" class="btn-ghost btn-xs copy-btn" data-copy-target="snippet-step1"
+                                    data-i18n-en="Copy" data-i18n-zh="复制"
+                                    data-tip-en="Copy the gcloud commands for step 1"
+                                    data-tip-zh="复制第 1 步的 gcloud 授权命令">{{ '复制' if lang == 'zh' else 'Copy' }}</button>
+                            </div>
+                            <pre class="code-block"><code id="snippet-step1"></code></pre>
+                        </div>
+
+                        <div class="step-card">
+                            <div class="step-head">
+                                <span class="step-title" data-i18n-en="2. Provision VPC, keyless IAM & templates via gcp/worker" data-i18n-zh="2. 用 gcp/worker 初始化网络、无密钥 IAM 与区域模板">{{ '2. 用 gcp/worker 初始化网络、无密钥 IAM 与区域模板' if lang == 'zh' else '2. Provision VPC, keyless IAM & templates via gcp/worker' }}</span>
+                                <button type="button" class="btn-ghost btn-xs copy-btn" data-copy-target="snippet-step2"
+                                    data-i18n-en="Copy" data-i18n-zh="复制"
+                                    data-tip-en="Copy the gcp/worker/terraform.tfvars snippet"
+                                    data-tip-zh="复制 gcp/worker/terraform.tfvars 配置片段">{{ '复制' if lang == 'zh' else 'Copy' }}</button>
+                            </div>
+                            <pre class="code-block"><code id="snippet-step2"></code></pre>
+                        </div>
+                    </div>
+
+                    <div class="drawer-footer">
+                        <div class="preflight-results" id="preflight-results" aria-live="polite"></div>
+                        <div class="drawer-actions">
+                            <button type="button" id="preflight-btn" class="btn-ghost btn-sm"
+                                data-i18n-en="Test connection" data-i18n-zh="预检连通性"
+                                data-tip-en="Verify cross-project IAM, quotas, regional templates, and zone access before adding"
+                                data-tip-zh="在不保存的情况下实测目标项目的跨项目 IAM、配额、区域模板与可用区权限">{{ '预检连通性' if lang == 'zh' else 'Test connection' }}</button>
+                            <button type="submit" id="add-pool-submit" class="btn-success btn-sm"
+                                data-i18n-en="Verify & Add pool" data-i18n-zh="预检并接入"
+                                data-tip-en="Runs preflight automatically: activates immediately if all checks pass, or saves safely as Paused if setup is incomplete"
+                                data-tip-zh="提交时自动执行预检：全通过则直接激活；若尚未配好 IAM/模板则安全保存为已暂停状态，不会误接线上流量">{{ '预检并接入' if lang == 'zh' else 'Verify & Add pool' }}</button>
+                        </div>
+                    </div>
+                </form>
+            </div>
             {% endif %}
         </section>
-        {% endif %}
+
+        <section class="panel-section">
+            <div class="section-bar">
+                <div class="section-title-group">
+                    <h2 data-i18n-en="GitHub Apps" data-i18n-zh="GitHub 应用">{{ 'GitHub 应用' if lang == 'zh' else 'GitHub Apps' }}</h2>
+                    {{ help_mark(
+                        'Each private GitHub App connects one personal account or GitHub organization. Click Manage repos on GitHub to add repositories, or Connect GitHub App to onboard a new organization with zero CLI.',
+                        '每个私有 GitHub App 对应一个个人账号或 GitHub 组织。给已有账号加仓库只需点右侧“管理仓库”在 GitHub 网页勾选；接全新的 GitHub 组织点“+ 接入 GitHub 应用”即可零命令行一键创建并安装。'
+                    ) }}
+                </div>
+                <div class="section-actions">
+                    <button type="button" class="btn-ghost btn-sm copy-btn"
+                        data-copy-text="jobs:&#10;  build:&#10;    runs-on: gcp-mid  # gcp-slim (2c/4G) | gcp-mid (4c/16G) | gcp-std (8c/32G)"
+                        data-i18n-en="Copy workflow YAML" data-i18n-zh="复制 Workflow 用法"
+                        data-tip-en="Copy the runs-on snippet to paste into .github/workflows/*.yml"
+                        data-tip-zh="复制 runs-on 配置片段，直接粘贴到仓库的 .github/workflows/*.yml 即可使用">{{ '复制 Workflow 用法' if lang == 'zh' else 'Copy workflow YAML' }}</button>
+                    {% if can_manage_apps %}
+                    <button type="button" id="toggle-add-app-btn" class="btn-ghost btn-sm" aria-expanded="false" aria-controls="add-app-drawer"
+                        data-i18n-en="+ Connect GitHub App" data-i18n-zh="+ 接入 GitHub 应用"
+                        data-tip-en="Create and install a new private GitHub App for another organization or account directly in the browser via GitHub App Manifest"
+                        data-tip-zh="通过 GitHub App Manifest 流程在浏览器里一键为新组织或个人账号创建、安装并热加载应用，全程零命令行">{{ '+ 接入 GitHub 应用' if lang == 'zh' else '+ Connect GitHub App' }}</button>
+                    {% endif %}
+                </div>
+            </div>
+
+            <div class="table-scroll">
+                <table class="data-table data-table-responsive" id="apps-table">
+                    <thead>
+                        <tr>
+                            <th data-i18n-en="APP" data-i18n-zh="应用标识">{{ '应用标识' if lang == 'zh' else 'APP' }}</th>
+                            <th class="num" data-i18n-en="APP ID" data-i18n-zh="APP ID">APP ID</th>
+                            <th class="num" data-i18n-en="INSTALLATION" data-i18n-zh="安装 ID">{{ '安装 ID' if lang == 'zh' else 'INSTALLATION' }}</th>
+                            <th data-i18n-en="WEBHOOK" data-i18n-zh="回调地址">{{ '回调地址' if lang == 'zh' else 'WEBHOOK' }}</th>
+                            <th data-i18n-en="STATE" data-i18n-zh="状态">{{ '状态' if lang == 'zh' else 'STATE' }}</th>
+                            <th class="actions"></th>
+                        </tr>
+                    </thead>
+                    <tbody>
+                        {% for app in github_apps %}
+                        <tr>
+                            <td class="mono cell-strong" data-label-en="App" data-label-zh="应用标识" data-label="{{ '应用标识' if lang == 'zh' else 'App' }}">{{ app.key }}</td>
+                            <td class="num mono" data-label-en="App ID" data-label-zh="App ID" data-label="App ID">{{ app.app_id or '—' }}</td>
+                            <td class="num mono" data-label-en="Installation" data-label-zh="安装 ID" data-label="{{ '安装 ID' if lang == 'zh' else 'Installation' }}">{{ app.installation_id or '—' }}</td>
+                            <td class="mono" data-label-en="Webhook" data-label-zh="回调地址" data-label="{{ '回调地址' if lang == 'zh' else 'Webhook' }}">
+                                <span class="webhook-inline">
+                                    <span class="webhook-url">{{ app.webhook_url }}</span>
+                                    <button type="button" class="btn-link copy-btn" data-copy-text="{{ app.webhook_url }}"
+                                        data-i18n-en="Copy" data-i18n-zh="复制"
+                                        data-tip-en="Copy this App's webhook URL"
+                                        data-tip-zh="复制该应用的专属 Webhook 地址">{{ '复制' if lang == 'zh' else 'Copy' }}</button>
+                                </span>
+                            </td>
+                            <td data-label-en="State" data-label-zh="状态" data-label="{{ '状态' if lang == 'zh' else 'State' }}">
+                                <span class="pill {{ 'state-active' if app.ready else 'state-cooldown' }}"
+                                    data-i18n-en="{{ 'Ready' if app.ready else 'Pending install' }}"
+                                    data-i18n-zh="{{ '已就绪' if app.ready else '待完成安装' }}">{{ ('已就绪' if app.ready else '待完成安装') if lang == 'zh' else ('Ready' if app.ready else 'Pending install') }}</span>
+                            </td>
+                            <td class="actions" data-label-en="Actions" data-label-zh="操作" data-label="{{ '操作' if lang == 'zh' else 'Actions' }}">
+                                <form method="post" action="{{ url_for('admin.check_github_app', app_key=app.key) }}" class="inline-form">
+                                    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+                                    <button type="submit" class="btn-link"
+                                        data-i18n-en="{{ 'Check' if app.ready else 'Sync' }}"
+                                        data-i18n-zh="{{ '自检' if app.ready else '同步安装' }}"
+                                        data-tip-en="{{ 'Verify GitHub App JWT and installation access token for ' + app.key if app.ready else 'Auto-discover installation_id from GitHub or show the install link' }}"
+                                        data-tip-zh="{{ '实测 ' + app.key + ' 的 GitHub App 凭据与安装令牌签发' if app.ready else '自动从 GitHub 同步安装 ID，或获取继续安装的链接' }}">{{ ('自检' if app.ready else '同步安装') if lang == 'zh' else ('Check' if app.ready else 'Sync') }}</button>
+                                </form>
+                                {% if app.manage_url %}
+                                <a href="{{ app.manage_url }}" target="_blank" rel="noopener noreferrer" class="btn-link"
+                                    data-i18n-en="Manage repos" data-i18n-zh="管理仓库"
+                                    data-tip-en="Open GitHub installation settings to grant or revoke repositories for {{ app.key }}"
+                                    data-tip-zh="打开 GitHub 安装设置页，勾选或取消 {{ app.key }} 的授权仓库">{{ '管理仓库' if lang == 'zh' else 'Manage repos' }}</a>
+                                {% endif %}
+                                {% if can_manage_apps and github_apps|length > 1 %}
+                                <form method="post" action="{{ url_for('admin.remove_github_app', app_key=app.key) }}" class="inline-form"
+                                    data-confirm-en="Remove GitHub App {{ app.key }} from manager config?"
+                                    data-confirm-zh="确认从管理器配置中移除 GitHub 应用 {{ app.key }}？">
+                                    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+                                    <button type="submit" class="btn-link btn-danger-link"
+                                        data-i18n-en="Remove" data-i18n-zh="移除"
+                                        data-tip-en="Remove {{ app.key }} from Secret Manager routing config (does not delete the App on GitHub)"
+                                        data-tip-zh="从 Secret Manager 路由列表中移除 {{ app.key }}（不会删除 GitHub 上的应用本身）">{{ '移除' if lang == 'zh' else 'Remove' }}</button>
+                                </form>
+                                {% endif %}
+                            </td>
+                        </tr>
+                        {% else %}
+                        <tr>
+                            <td colspan="6" class="empty-row"
+                                data-i18n-en="No GitHub Apps configured"
+                                data-i18n-zh="尚未配置 GitHub 应用">{{ '尚未配置 GitHub 应用' if lang == 'zh' else 'No GitHub Apps configured' }}</td>
+                        </tr>
+                        {% endfor %}
+                    </tbody>
+                </table>
+            </div>
+
+            {% if can_manage_apps %}
+            <div id="add-app-drawer" class="onboarding-drawer" hidden>
+                <div class="drawer-header">
+                    <div class="drawer-title-group">
+                        <h3 data-i18n-en="Connect GitHub Organization or Account (Zero-CLI Manifest Flow)"
+                            data-i18n-zh="一键接入新的 GitHub 组织或账号（纯网页零命令行）">{{ '一键接入新的 GitHub 组织或账号（纯网页零命令行）' if lang == 'zh' else 'Connect GitHub Organization or Account (Zero-CLI Manifest Flow)' }}</h3>
+                        {{ help_mark(
+                            'Redirects to GitHub with permissions and webhook URL pre-filled. After you click Create and Install on GitHub, credentials are saved automatically to Secret Manager and hot-reloaded without restarting Cloud Run.',
+                            '携带预设权限与专属 Webhook 地址跳往 GitHub。你在 GitHub 网页点“Create”和“Install”后，凭据会自动写入 Secret Manager 并热加载生效，无需重启 Cloud Run。'
+                        ) }}
+                    </div>
+                </div>
+                <form id="add-app-form" class="onboarding-fields onboarding-fields-inline">
+                    <label class="field-group">
+                        <span class="field-label" data-i18n-en="App Key" data-i18n-zh="应用标识">{{ '应用标识' if lang == 'zh' else 'App Key' }}</span>
+                        <input type="text" id="app-key-input" required placeholder="org2" data-ph-en="org2" data-ph-zh="org2"
+                            data-tip-en="Short lowercase slug used in /webhook/<app_key> and instance labels"
+                            data-tip-zh="简短小写标识，用作 /webhook/<应用标识> 路由路径与实例标签"
+                            class="cell-input">
+                    </label>
+                    <label class="field-group">
+                        <span class="field-label" data-i18n-en="Account Type" data-i18n-zh="账号类型">{{ '账号类型' if lang == 'zh' else 'Account Type' }}</span>
+                        <select id="app-target-select" class="cell-input"
+                            data-tip-en="Choose whether to create this private GitHub App under an Organization or your Personal account"
+                            data-tip-zh="选择在 GitHub 组织下还是个人账号下创建此私有应用">
+                            <option value="org" data-i18n-en="Organization" data-i18n-zh="GitHub 组织">{{ 'GitHub 组织' if lang == 'zh' else 'Organization' }}</option>
+                            <option value="user" data-i18n-en="Personal Account" data-i18n-zh="个人账号">{{ '个人账号' if lang == 'zh' else 'Personal Account' }}</option>
+                        </select>
+                    </label>
+                    <label class="field-group field-grow" id="app-org-field">
+                        <span class="field-label" data-i18n-en="GitHub Organization Name" data-i18n-zh="GitHub 组织名">{{ 'GitHub 组织名' if lang == 'zh' else 'GitHub Organization Name' }}</span>
+                        <input type="text" id="app-org-input" placeholder="my-github-org" data-ph-en="my-github-org" data-ph-zh="my-github-org"
+                            data-tip-en="Exact GitHub organization slug from github.com/<org>"
+                            data-tip-zh="github.com/<组织名> 中的准确组织名称"
+                            class="cell-input">
+                    </label>
+                    <div class="field-group field-action-end">
+                        <button type="submit" id="app-manifest-submit" class="btn-success btn-sm"
+                            data-i18n-en="Create & Install on GitHub" data-i18n-zh="跳转 GitHub 一键创建并安装"
+                            data-tip-en="Generate manifest and redirect to GitHub to create and install this private App"
+                            data-tip-zh="生成应用清单并跳转 GitHub，点两下确认即可完成创建、安装与热加载">{{ '跳转 GitHub 一键创建并安装' if lang == 'zh' else 'Create & Install on GitHub' }}</button>
+                    </div>
+                </form>
+                <div id="add-app-error" class="preflight-results" aria-live="polite"></div>
+            </div>
+            {% endif %}
+        </section>
+
+        <section class="panel-section">
+            <div class="section-bar">
+                <h2 data-i18n-en="Active Instances" data-i18n-zh="运行中实例">{{ '运行中实例' if lang == 'zh' else 'Active Instances' }}</h2>
+            </div>
+            <div class="table-scroll">
+                <table class="data-table data-table-responsive" id="instances-table">
+                    <thead>
+                        <tr>
+                            <th data-i18n-en="INSTANCE" data-i18n-zh="实例名">{{ '实例名' if lang == 'zh' else 'INSTANCE' }}</th>
+                            <th data-i18n-en="POOL" data-i18n-zh="池">{{ '池' if lang == 'zh' else 'POOL' }}</th>
+                            <th data-i18n-en="ZONE" data-i18n-zh="可用区">{{ '可用区' if lang == 'zh' else 'ZONE' }}</th>
+                            <th data-i18n-en="TEMPLATE" data-i18n-zh="模板">{{ '模板' if lang == 'zh' else 'TEMPLATE' }}</th>
+                            <th data-i18n-en="REPO" data-i18n-zh="仓库">{{ '仓库' if lang == 'zh' else 'REPO' }}</th>
+                            <th data-i18n-en="APP" data-i18n-zh="应用">{{ '应用' if lang == 'zh' else 'APP' }}</th>
+                            <th data-i18n-en="STATUS" data-i18n-zh="状态">{{ '状态' if lang == 'zh' else 'STATUS' }}</th>
+                            <th class="num" data-i18n-en="AGE" data-i18n-zh="运行时长">{{ '运行时长' if lang == 'zh' else 'AGE' }}</th>
+                            <th class="actions"></th>
+                        </tr>
+                    </thead>
+                    <tbody id="instances-tbody">
+                        {% for vm in instances %}
+                        <tr>
+                            <td class="mono" data-label-en="Instance" data-label-zh="实例名" data-label="{{ '实例名' if lang == 'zh' else 'Instance' }}">{{ vm.name }}</td>
+                            <td class="mono" data-label-en="Pool" data-label-zh="池" data-label="{{ '池' if lang == 'zh' else 'Pool' }}">{{ vm.pool_key }}</td>
+                            <td class="mono" data-label-en="Zone" data-label-zh="可用区" data-label="{{ '可用区' if lang == 'zh' else 'Zone' }}">{{ vm.zone }}</td>
+                            <td class="mono" data-label-en="Template" data-label-zh="模板" data-label="{{ '模板' if lang == 'zh' else 'Template' }}">{{ vm.labels.get('gha-runner', '—') }}</td>
+                            <td class="mono" data-label-en="Repo" data-label-zh="仓库" data-label="{{ '仓库' if lang == 'zh' else 'Repo' }}">{{ vm.labels.get('gha-owner', '') }}{{ '/' if vm.labels.get('gha-owner') else '' }}{{ vm.labels.get('gha-repo', '—') }}</td>
+                            <td class="mono" data-label-en="App" data-label-zh="应用" data-label="{{ '应用' if lang == 'zh' else 'App' }}">{{ vm.labels.get('gha-app', 'default') }}</td>
+                            <td data-label-en="Status" data-label-zh="状态" data-label="{{ '状态' if lang == 'zh' else 'Status' }}"><span class="pill state-active">{{ vm.status }}</span></td>
+                            <td class="num mono" data-label-en="Age" data-label-zh="运行时长" data-label="{{ '运行时长' if lang == 'zh' else 'Age' }}">{{ vm.age }}</td>
+                            <td class="actions" data-label-en="Action" data-label-zh="操作" data-label="{{ '操作' if lang == 'zh' else 'Action' }}">
+                                <form method="post" action="{{ url_for('admin.delete_instance') }}" class="inline-form"
+                                    data-confirm-en="Terminate {{ vm.name }}?"
+                                    data-confirm-zh="确认立即销毁 {{ vm.name }}？">
+                                    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+                                    <input type="hidden" name="pool_key" value="{{ vm.pool_key }}">
+                                    <input type="hidden" name="zone" value="{{ vm.zone }}">
+                                    <input type="hidden" name="instance_name" value="{{ vm.name }}">
+                                    <button type="submit" class="btn-link btn-danger-link"
+                                        data-i18n-en="Delete" data-i18n-zh="销毁"
+                                        data-tip-en="Force-delete runner VM {{ vm.name }} in {{ vm.zone }}"
+                                        data-tip-zh="强制删除位于 {{ vm.zone }} 的实例 {{ vm.name }}">{{ '销毁' if lang == 'zh' else 'Delete' }}</button>
+                                </form>
+                            </td>
+                        </tr>
+                        {% else %}
+                        <tr>
+                            <td colspan="9" class="empty-row"
+                                data-i18n-en="No active instances"
+                                data-i18n-zh="当前无运行中实例">{{ '当前无运行中实例' if lang == 'zh' else 'No active instances' }}</td>
+                        </tr>
+                        {% endfor %}
+                    </tbody>
+                </table>
+            </div>
+        </section>
+
+        <section class="panel-section" id="analytics-section" {% if not analytics_enabled %}hidden{% endif %}>
+            <div class="section-bar">
+                <h2 data-i18n-en="Dispatch Analytics" data-i18n-zh="调度统计">{{ '调度统计' if lang == 'zh' else 'Dispatch Analytics' }}</h2>
+            </div>
+            <div id="analytics-error-box" class="flash flash-error" {% if not analytics_error %}hidden{% endif %}>{{ analytics_error or '' }}</div>
+
+            <div class="table-scroll">
+                <table class="data-table data-table-responsive" id="analytics-pool-table">
+                    <thead>
+                        <tr>
+                            <th data-i18n-en="POOL" data-i18n-zh="池">{{ '池' if lang == 'zh' else 'POOL' }}</th>
+                            <th class="num" data-i18n-en="CREATED" data-i18n-zh="已建机">{{ '已建机' if lang == 'zh' else 'CREATED' }}</th>
+                            <th class="num" data-i18n-en="COMPLETED" data-i18n-zh="已完成">{{ '已完成' if lang == 'zh' else 'COMPLETED' }}</th>
+                            <th class="num" data-i18n-en="FAILOVER" data-i18n-zh="故障转移">{{ '故障转移' if lang == 'zh' else 'FAILOVER' }}</th>
+                            <th class="num" data-i18n-en="FAILED" data-i18n-zh="失败">{{ '失败' if lang == 'zh' else 'FAILED' }}</th>
+                            <th class="num" data-i18n-en="LAST USED" data-i18n-zh="最近使用">{{ '最近使用' if lang == 'zh' else 'LAST USED' }}</th>
+                        </tr>
+                    </thead>
+                    <tbody id="analytics-pool-tbody">
+                        {% if analytics_summary and analytics_summary.by_pool %}
+                        {% for row in analytics_summary.by_pool %}
+                        <tr>
+                            <td class="mono" data-label-en="Pool" data-label-zh="池" data-label="{{ '池' if lang == 'zh' else 'Pool' }}">{{ row.pool_key }}</td>
+                            <td class="num mono" data-label-en="Created" data-label-zh="已建机" data-label="{{ '已建机' if lang == 'zh' else 'Created' }}">{{ row.created }}</td>
+                            <td class="num mono" data-label-en="Completed" data-label-zh="已完成" data-label="{{ '已完成' if lang == 'zh' else 'Completed' }}">{{ row.completed }}</td>
+                            <td class="num mono" data-label-en="Failover" data-label-zh="故障转移" data-label="{{ '故障转移' if lang == 'zh' else 'Failover' }}">{{ row.failover }}</td>
+                            <td class="num mono" data-label-en="Failed" data-label-zh="失败" data-label="{{ '失败' if lang == 'zh' else 'Failed' }}">{{ row.failed }}</td>
+                            <td class="num mono" data-label-en="Last Used" data-label-zh="最近使用" data-label="{{ '最近使用' if lang == 'zh' else 'Last Used' }}">{{ row.last_used_at[:19].replace('T', ' ') if row.last_used_at else '—' }}</td>
+                        </tr>
+                        {% endfor %}
+                        {% else %}
+                        <tr>
+                            <td colspan="6" class="empty-row"
+                                data-i18n-en="No recorded events yet"
+                                data-i18n-zh="暂无已记录的调度事件">{{ '暂无已记录的调度事件' if lang == 'zh' else 'No recorded events yet' }}</td>
+                        </tr>
+                        {% endif %}
+                    </tbody>
+                </table>
+            </div>
+
+            <div class="table-scroll data-table-spaced">
+                <table class="data-table data-table-responsive" id="analytics-recent-table">
+                    <thead>
+                        <tr>
+                            <th data-i18n-en="TIME" data-i18n-zh="时间">{{ '时间' if lang == 'zh' else 'TIME' }}</th>
+                            <th data-i18n-en="POOL" data-i18n-zh="池">{{ '池' if lang == 'zh' else 'POOL' }}</th>
+                            <th data-i18n-en="ZONE" data-i18n-zh="可用区">{{ '可用区' if lang == 'zh' else 'ZONE' }}</th>
+                            <th data-i18n-en="TEMPLATE" data-i18n-zh="模板">{{ '模板' if lang == 'zh' else 'TEMPLATE' }}</th>
+                            <th data-i18n-en="REPO" data-i18n-zh="仓库">{{ '仓库' if lang == 'zh' else 'REPO' }}</th>
+                            <th data-i18n-en="OUTCOME" data-i18n-zh="结果">{{ '结果' if lang == 'zh' else 'OUTCOME' }}</th>
+                            <th data-i18n-en="REASON" data-i18n-zh="原因">{{ '原因' if lang == 'zh' else 'REASON' }}</th>
+                        </tr>
+                    </thead>
+                    <tbody id="analytics-recent-tbody">
+                        {% if analytics_summary and analytics_summary.recent %}
+                        {% for ev in analytics_summary.recent %}
+                        <tr>
+                            <td class="mono" data-label-en="Time" data-label-zh="时间" data-label="{{ '时间' if lang == 'zh' else 'Time' }}">{{ ev.created_at[:19].replace('T', ' ') if ev.created_at else '—' }}</td>
+                            <td class="mono" data-label-en="Pool" data-label-zh="池" data-label="{{ '池' if lang == 'zh' else 'Pool' }}">{{ ev.pool_key or '—' }}</td>
+                            <td class="mono" data-label-en="Zone" data-label-zh="可用区" data-label="{{ '可用区' if lang == 'zh' else 'Zone' }}">{{ ev.zone or '—' }}</td>
+                            <td class="mono" data-label-en="Template" data-label-zh="模板" data-label="{{ '模板' if lang == 'zh' else 'Template' }}">{{ ev.template or '—' }}</td>
+                            <td class="mono" data-label-en="Repo" data-label-zh="仓库" data-label="{{ '仓库' if lang == 'zh' else 'Repo' }}">{{ ev.repo or '—' }}</td>
+                            <td data-label-en="Outcome" data-label-zh="结果" data-label="{{ '结果' if lang == 'zh' else 'Outcome' }}"><span class="pill">{{ ev.outcome or '—' }}</span></td>
+                            <td class="mono" data-label-en="Reason" data-label-zh="原因" data-label="{{ '原因' if lang == 'zh' else 'Reason' }}">{{ ev.reason or '' }}</td>
+                        </tr>
+                        {% endfor %}
+                        {% else %}
+                        <tr>
+                            <td colspan="7" class="empty-row"
+                                data-i18n-en="No recent events"
+                                data-i18n-zh="暂无近期记录">{{ '暂无近期记录' if lang == 'zh' else 'No recent events' }}</td>
+                        </tr>
+                        {% endif %}
+                    </tbody>
+                </table>
+            </div>
+        </section>
     </main>
+
+    <div id="ui-tooltip" class="ui-tooltip" role="tooltip" hidden></div>
+    <script src="{{ url_for('static', filename='js/admin.js') }}" defer></script>
 </body>
 
 </html>

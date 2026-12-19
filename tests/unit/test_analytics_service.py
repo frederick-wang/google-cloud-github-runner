@@ -25,9 +25,11 @@ class TestAnalyticsService:
 
         session.request.return_value = _mock_resp(404, {}, text="Database not found")
         with patch.object(GCloudClient, "_get_session", return_value=session):
-            ok, msg = AnalyticsService().probe_database()
+            ok, msg = AnalyticsService().probe_database(service_account_email="mgr@example-ctrl.iam.gserviceaccount.com")
         assert ok is False
+        assert "gcloud services enable firestore.googleapis.com --project=example-ctrl" in msg
         assert "gcloud firestore databases create --project=example-ctrl --location=asia-east2 --type=firestore-native" in msg
+        assert "roles/datastore.user" in msg
 
     def test_record_event_and_ordinary_delete_pruning(self, monkeypatch):
         monkeypatch.setenv("GOOGLE_CLOUD_PROJECT", "example-ctrl")

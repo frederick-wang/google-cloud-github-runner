@@ -36,6 +36,7 @@ module "service-account-cloud-run-github-runners-manager" {
   iam_project_roles = {
     (module.project.project_id) = [
       "roles/compute.admin",
+      "roles/datastore.user",
       "roles/logging.logWriter",
       "roles/monitoring.metricWriter",
     ]
