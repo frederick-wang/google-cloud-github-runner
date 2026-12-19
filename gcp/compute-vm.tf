@@ -24,7 +24,7 @@ module "github-runners-vm-templates" {
 
   boot_disk = {
     initialize_params = {
-      image = "projects/${module.project.project_id}/global/images/family/${each.value.image}" # Build via build-image-[...].sh
+      image = "projects/${var.source_image_project_id != "" ? var.source_image_project_id : module.project.project_id}/global/images/family/${each.value.image}" # Build via build-image-[...].sh
       type  = each.value.disk_type
       size  = each.value.disk_size
       # For hyperdisk-balanced

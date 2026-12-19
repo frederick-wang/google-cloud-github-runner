@@ -59,3 +59,23 @@ module "gcs-github-runners-startup-script" {
     time_sleep.wait_for_service_account_compute_vm
   ]
 }
+
+# Dedicated GCS bucket for runtime pool configuration (pools.json, pending.json).
+# Isolated from Terraform state, build staging (2-day TTL), and VM-readable startup scripts.
+module "gcs-github-runners-config" {
+  source        = "git::https://github.com/GoogleCloudPlatform/cloud-foundation-fabric//modules/gcs?ref=v53.0.0"
+  project_id    = module.project.project_id
+  prefix        = module.project.project_id
+  name          = "gh-config-${local.region_shortnames[var.region]}"
+  location      = var.region
+  versioning    = true
+  force_destroy = true
+  iam = {
+    "roles/storage.objectAdmin" = [
+      module.service-account-cloud-run-github-runners-manager.iam_email
+    ]
+  }
+  depends_on = [
+    time_sleep.wait_for_service_account_cloud_run
+  ]
+}
