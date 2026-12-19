@@ -202,5 +202,362 @@ class TestAdminPoolAndInstanceOperations:
         mock_analytics.probe_database.return_value = (True, "")
         mock_analytics.get_summary.return_value = {"by_pool": [], "recent": []}
         r2 = client.post("/admin/analytics/toggle", data={"csrf_token": csrf}, follow_redirects=True)
-        assert b"Analytics: On" in r2.data
+        assert b"Analytics:" in r2.data
+        assert b"btn-active" in r2.data
         assert store.is_analytics_enabled() is True
+
+    @patch("app.routes.admin.GCloudClient")
+    def test_bilingual_zero_native_title_and_api_state(self, mock_gc_cls, client, monkeypatch, tmp_path):
+        monkeypatch.setenv("ADMIN_PASSWORD", "strong-admin-password-123")
+        monkeypatch.setenv("POOL_CONFIG_PATH", str(tmp_path))
+        store = PoolStore(local_path=str(tmp_path))
+        store.save_config(
+            {
+                "analytics_firestore_enabled": False,
+                "pools": [
+                    {"key": "p1", "project_id": "example-proj-a", "zones": ["asia-east2-a"], "weight": 25},
+                ],
+            }
+        )
+        mock_gc = mock_gc_cls.return_value
+        mock_gc.get_project_quotas.return_value = {"cpus_all_regions": (4.0, 64.0), "ssd_total_gb": (50.0, 2000.0)}
+        mock_gc.list_runner_instances.return_value = []
+
+        # Login page has zero native title= attributes and renders Chinese on ?lang=zh.
+        login_zh = client.get("/admin/login?lang=zh")
+        assert login_zh.status_code == 200
+        assert b'title="' not in login_zh.data
+        assert "Runner 资源池".encode("utf-8") in login_zh.data
+
+        csrf, _ = _login(client)
+        dash_zh = client.get("/admin/?lang=zh")
+        assert dash_zh.status_code == 200
+        assert b'title="' not in dash_zh.data
+        assert "Worker 算力池".encode("utf-8") in dash_zh.data
+        assert b'id="ui-tooltip"' in dash_zh.data
+
+        dash_en = client.get("/admin/?lang=en")
+        assert dash_en.status_code == 200
+        assert b'title="' not in dash_en.data
+        assert b"Worker Pools" in dash_en.data
+
+        api = client.get("/admin/api/state")
+        assert api.status_code == 200
+        data = api.get_json()
+        assert data["active_count"] == 0
+        assert data["pools"][0]["cpu_text"] == "4 / 64"
+        assert data["pools"][0]["state_label_zh"] == "运行中"
+
+    @patch("app.routes.admin.GCloudClient")
+    def test_pool_preflight_and_safe_add(self, mock_gc_cls, client, monkeypatch, tmp_path):
+        monkeypatch.setenv("ADMIN_PASSWORD", "strong-admin-password-123")
+        monkeypatch.setenv("POOL_CONFIG_PATH", str(tmp_path))
+        store = PoolStore(local_path=str(tmp_path))
+        store.save_config({"analytics_firestore_enabled": False, "pools": []})
+
+        mock_gc = mock_gc_cls.return_value
+        mock_gc.get_project_quotas.return_value = {"cpus_all_regions": (0.0, 64.0), "ssd_total_gb": (0.0, 2000.0)}
+        mock_gc.list_templates.return_value = [{"name": "gcp-slim-202612190000000001"}]
+        mock_gc.list_runner_instances.return_value = []
+
+        csrf, _ = _login(client)
+
+        # Preflight passes -> JSON ok=True with all 3 checks green.
+        pf_ok = client.post(
+            "/admin/pools/preflight",
+            json={"project_id": "example-proj-ready", "zones": "asia-east2-a, asia-east2-b"},
+            headers={"X-CSRF-Token": csrf},
+        )
+        assert pf_ok.status_code == 200
+        body = pf_ok.get_json()
+        assert body["ok"] is True
+        assert body["checks"]["templates"]["templates"] == ["gcp-slim"]
+
+        # Adding ready pool activates immediately.
+        r_ok = client.post(
+            "/admin/pools/add",
+            data={
+                "csrf_token": csrf,
+                "new_key": "p2",
+                "new_project_id": "example-proj-ready",
+                "new_zones": "asia-east2-a",
+                "new_templates": "*",
+                "new_weight": "50",
+            },
+            follow_redirects=True,
+        )
+        assert r_ok.status_code == 200
+        p2 = store.get_pool("p2", bypass_cache=True)
+        assert p2 is not None and p2.enabled is True and p2.allowed_templates == []
+
+        # Adding unprepared pool (no templates yet) safely saves it as Paused (enabled=False).
+        mock_gc.list_templates.return_value = []
+        r_paused = client.post(
+            "/admin/pools/add",
+            data={
+                "csrf_token": csrf,
+                "new_key": "p3",
+                "new_project_id": "example-proj-unready",
+                "new_zones": "asia-east2-a",
+                "new_weight": "50",
+            },
+            follow_redirects=True,
+        )
+        assert r_paused.status_code == 200
+        assert b"Paused" in r_paused.data
+        p3 = store.get_pool("p3", bypass_cache=True)
+        assert p3 is not None and p3.enabled is False
+
+    @patch("app.routes.admin.requests.get")
+    @patch("app.routes.admin.build_github_client")
+    @patch("app.routes.admin.upsert_github_app_in_secret")
+    @patch("app.routes.admin.remove_github_app_from_secret")
+    @patch("app.routes.admin.GitHubService.exchange_code")
+    @patch("app.routes.admin.GCloudClient")
+    def test_github_app_manifest_onboarding_lifecycle(
+        self,
+        mock_gc_cls,
+        mock_exchange,
+        mock_remove_app,
+        mock_upsert_app,
+        mock_build_gh,
+        mock_req_get,
+        client,
+        monkeypatch,
+        tmp_path,
+    ):
+        monkeypatch.setenv("ADMIN_PASSWORD", "strong-admin-password-123")
+        monkeypatch.setenv("POOL_CONFIG_PATH", str(tmp_path))
+        monkeypatch.setenv("GOOGLE_CLOUD_PROJECT", "example-ctrl")
+        monkeypatch.setenv("PUBLIC_BASE_URL", "https://runners.example.com")
+        monkeypatch.setenv("GITHUB_APPS_SECRET", "github-apps-json")
+        monkeypatch.setenv(
+            "GITHUB_APPS_JSON",
+            '[{"key":"personal","app_id":"1001","installation_id":"5001","private_key":"P1","webhook_secret":"W1"}]',
+        )
+        store = PoolStore(local_path=str(tmp_path))
+        store.save_config({"analytics_firestore_enabled": False, "pools": []})
+        mock_gc_cls.return_value.get_project_quotas.return_value = {}
+        mock_gc_cls.return_value.list_runner_instances.return_value = []
+
+        csrf, _ = _login(client)
+
+        # 1. Generate manifest for new org (state passed via GitHub action URL query string, clean redirect_url).
+        with patch("app.routes.admin.load_github_apps", return_value=[]):
+            m_resp = client.post(
+                "/admin/apps/manifest",
+                json={"app_key": "org2", "target_type": "org", "org_name": "example-org"},
+                headers={"X-CSRF-Token": csrf},
+            )
+        assert m_resp.status_code == 200
+        m_data = m_resp.get_json()
+        with client.session_transaction() as sess:
+            state_nonce = sess["pending_gh_app"]["state"]
+        assert m_data["github_action_url"] == (
+            f"https://github.com/organizations/example-org/settings/apps/new?state={state_nonce}"
+        )
+        assert "https://runners.example.com/webhook/org2" in m_data["manifest"]
+        assert '"redirect_url": "https://runners.example.com/admin/apps/callback"' in m_data["manifest"]
+
+        # 2. Callback exchanges code, writes credentials directly to Secret Manager, redirects to install URL.
+        mock_exchange.return_value = {
+            "id": 2002,
+            "pem": "-----BEGIN RSA PRIVATE KEY-----\nTEST\n-----END RSA PRIVATE KEY-----",
+            "webhook_secret": "whsec-new",
+            "slug": "gcp-runner-example-org",
+        }
+        cb = client.get(f"/admin/apps/callback?code=temp-code&state={state_nonce}")
+        assert cb.status_code == 302
+        assert cb.headers["Location"] == "https://github.com/apps/gcp-runner-example-org/installations/new"
+        mock_upsert_app.assert_called_once()
+        assert mock_upsert_app.call_args.args[0]["key"] == "org2"
+        assert mock_upsert_app.call_args.args[0]["installation_id"] == ""
+        assert mock_upsert_app.call_args.kwargs.get("create_only") is True
+
+        # 3. Complete verifies installation_id belongs to app_id 2002 and intended org before binding.
+        mock_app_cfg = Mock(key="org2", app_id="2002", installation_id="")
+        mock_build_gh.return_value._app_jwt_headers.return_value = {"Authorization": "Bearer jwt"}
+        mock_inst_resp = Mock(status_code=200)
+        mock_inst_resp.json.return_value = {"id": 9009, "app_id": 2002, "account": {"login": "example-org"}}
+        mock_req_get.return_value = mock_inst_resp
+
+        with patch("app.routes.admin.get_app_by_key", return_value=mock_app_cfg):
+            comp = client.get("/admin/apps/complete?installation_id=9009", follow_redirects=True)
+        assert comp.status_code == 200
+        assert b"Connected GitHub App org2" in comp.data
+        assert mock_upsert_app.call_args.args[0] == {"key": "org2", "installation_id": "9009"}
+
+        # 4. Remove app endpoint invokes Secret Manager removal helper.
+        rem = client.post("/admin/apps/org2/remove", data={"csrf_token": csrf}, follow_redirects=True)
+        assert rem.status_code == 200
+        mock_remove_app.assert_called_once_with("org2")
+
+    @patch("app.routes.admin.AnalyticsService")
+    @patch("app.routes.admin.GCloudClient")
+    def test_api_state_no_set_cookie_analytics_cache_and_stale_generation_guard(
+        self, mock_gc_cls, mock_analytics_cls, client, monkeypatch, tmp_path
+    ):
+        monkeypatch.setenv("ADMIN_PASSWORD", "strong-admin-password-123")
+        monkeypatch.setenv("POOL_CONFIG_PATH", str(tmp_path))
+        store = PoolStore(local_path=str(tmp_path))
+        store.save_config(
+            {
+                "analytics_firestore_enabled": True,
+                "pools": [
+                    {"key": "p1", "project_id": "example-p1", "zones": ["asia-east2-a"], "weight": 50, "enabled": True}
+                ],
+            }
+        )
+        mock_gc_cls.return_value.get_project_quotas.return_value = {}
+        mock_gc_cls.return_value.list_runner_instances.return_value = []
+        mock_analytics_cls.return_value.get_summary.return_value = {"by_pool": [], "recent": []}
+
+        csrf, _ = _login(client)
+
+        # Polling /admin/api/state must not emit Set-Cookie and must cache Firestore summary.
+        r1 = client.get("/admin/api/state")
+        assert r1.status_code == 200
+        assert "Set-Cookie" not in r1.headers
+        gen1 = r1.get_json()["generation"]
+        assert gen1
+
+        r2 = client.get("/admin/api/state")
+        assert r2.status_code == 200
+        assert mock_analytics_cls.return_value.get_summary.call_count == 1
+
+        # Manual refresh (?force=1) bypasses analytics cache.
+        r3 = client.get("/admin/api/state?force=1")
+        assert r3.status_code == 200
+        assert mock_analytics_cls.return_value.get_summary.call_count == 2
+
+        # Saving with stale expected_generation is rejected without clobbering concurrent changes.
+        r_stale = client.post(
+            "/admin/pools/save",
+            data={
+                "csrf_token": csrf,
+                "expected_generation": "stale-gen-999",
+                "pool_key": ["p1"],
+                "project_id_p1": "example-p1",
+                "zones_p1": "asia-east2-a",
+                "weight_p1": "99",
+            },
+            follow_redirects=True,
+        )
+        assert r_stale.status_code == 200
+        assert b"Configuration changed in another session" in r_stale.data
+        assert store.get_pool("p1", bypass_cache=True).weight == 50
+
+    @patch("app.routes.admin.GCloudClient")
+    def test_preflight_filters_routable_templates_and_checks_whitelist(
+        self, mock_gc_cls, client, monkeypatch, tmp_path
+    ):
+        monkeypatch.setenv("ADMIN_PASSWORD", "strong-admin-password-123")
+        monkeypatch.setenv("POOL_CONFIG_PATH", str(tmp_path))
+        store = PoolStore(local_path=str(tmp_path))
+        store.save_config({"analytics_firestore_enabled": False, "pools": []})
+
+        mock_gc = mock_gc_cls.return_value
+        mock_gc.get_project_quotas.return_value = {"cpus_all_regions": (0.0, 64.0), "ssd_total_gb": (0.0, 2000.0)}
+        mock_gc.list_templates.return_value = [
+            {"name": "web-server-template-20260101"},
+            {"name": "gcp-slim-202612190000000001"},
+        ]
+
+        csrf, _ = _login(client)
+
+        # Non-runner template is ignored; only gcp-slim counts, and whitelist mismatch fails preflight.
+        pf_mismatch = client.post(
+            "/admin/pools/preflight",
+            json={
+                "project_id": "example-proj-ready",
+                "zones": "asia-east2-a",
+                "allowed_templates": "gcp-std",
+            },
+            headers={"X-CSRF-Token": csrf},
+        )
+        assert pf_mismatch.status_code == 200
+        body = pf_mismatch.get_json()
+        assert body["ok"] is False
+        assert body["checks"]["templates"]["ok"] is False
+        assert body["checks"]["templates"]["templates"] == ["gcp-slim"]
+
+    @patch("app.routes.admin.requests.get")
+    @patch("app.routes.admin.build_github_client")
+    @patch("app.routes.admin.remove_github_app_from_secret")
+    @patch("app.routes.admin.GCloudClient")
+    def test_manifest_loopback_guard_complete_org_check_and_remove_blocked_by_pending(
+        self, mock_gc_cls, mock_remove_app, mock_build_gh, mock_req_get, client, monkeypatch, tmp_path
+    ):
+        import time
+
+        monkeypatch.setenv("ADMIN_PASSWORD", "strong-admin-password-123")
+        monkeypatch.setenv("POOL_CONFIG_PATH", str(tmp_path))
+        monkeypatch.setenv("GOOGLE_CLOUD_PROJECT", "example-ctrl")
+        monkeypatch.setenv("GITHUB_APPS_SECRET", "github-apps-json")
+        monkeypatch.delenv("PUBLIC_BASE_URL", raising=False)
+
+        store = PoolStore(local_path=str(tmp_path))
+        store.save_config({"analytics_firestore_enabled": False, "pools": []})
+        store.save_pending(
+            {
+                "inflight_ops": [{"op_name": "op-1", "app_key": "org2", "created_at": time.time()}],
+                "queued_retries": [],
+                "last_delivery_check_ts": 0,
+                "last_full_sweep_ts": 0,
+            }
+        )
+        mock_gc_cls.return_value.get_project_quotas.return_value = {}
+        mock_gc_cls.return_value.list_runner_instances.return_value = []
+
+        csrf, _ = _login(client)
+
+        # Loopback host without PUBLIC_BASE_URL is refused with 400.
+        with patch("app.routes.admin.load_github_apps", return_value=[]):
+            r_loop = client.post(
+                "/admin/apps/manifest",
+                json={"app_key": "org2", "target_type": "org", "org_name": "expected-org"},
+                headers={"X-CSRF-Token": csrf},
+            )
+        assert r_loop.status_code == 400
+        assert "PUBLIC_BASE_URL" in r_loop.get_json()["error"]
+
+        # /admin/apps/complete rejects wrong org account login.
+        with client.session_transaction() as sess:
+            sess["pending_gh_install"] = {
+                "key": "org2",
+                "app_id": "2002",
+                "intended_org": "expected-org",
+                "ts": time.time(),
+            }
+        mock_app_cfg = Mock(key="org2", app_id="2002", installation_id="")
+        mock_build_gh.return_value._app_jwt_headers.return_value = {"Authorization": "Bearer jwt"}
+        mock_inst_resp = Mock(status_code=200)
+        mock_inst_resp.json.return_value = {"id": 9009, "app_id": 2002, "account": {"login": "other-org"}}
+        mock_req_get.return_value = mock_inst_resp
+
+        with patch("app.routes.admin.get_app_by_key", return_value=mock_app_cfg):
+            r_wrong_org = client.get("/admin/apps/complete?installation_id=9009", follow_redirects=True)
+        assert r_wrong_org.status_code == 200
+        assert b"does not match expected organization" in r_wrong_org.data
+
+        # Removing an App with inflight ops in pending.json is blocked.
+        r_rem = client.post("/admin/apps/org2/remove", data={"csrf_token": csrf}, follow_redirects=True)
+        assert r_rem.status_code == 200
+        assert b"pending operations" in r_rem.data
+        mock_remove_app.assert_not_called()
+
+    @patch("app.routes.admin.GCloudClient")
+    def test_non_persistent_pool_view_is_readonly(self, mock_gc_cls, client, monkeypatch):
+        monkeypatch.setenv("ADMIN_PASSWORD", "strong-admin-password-123")
+        monkeypatch.delenv("POOL_CONFIG_BUCKET", raising=False)
+        monkeypatch.delenv("POOL_CONFIG_PATH", raising=False)
+        monkeypatch.setenv("GOOGLE_CLOUD_PROJECT", "example-single")
+        monkeypatch.setenv("GOOGLE_CLOUD_ZONE", "asia-east2-a")
+        mock_gc_cls.return_value.get_project_quotas.return_value = {}
+        mock_gc_cls.return_value.list_runner_instances.return_value = []
+
+        _login(client)
+        page = client.get("/admin/?lang=en")
+        assert page.status_code == 200
+        assert b"readonly" in page.data
+        assert b"/admin/pools/default/toggle" not in page.data

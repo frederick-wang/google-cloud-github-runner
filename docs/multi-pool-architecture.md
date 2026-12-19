@@ -48,6 +48,15 @@ To serve both a personal account and one or more organizations on one Cloud Run 
 
 Point each private GitHub App's webhook URL to `https://<cloud-run-url>/webhook/<key>`.
 
+To add or remove GitHub Apps directly from `/admin` with hot-reload (zero Cloud Run restart), set `GITHUB_APPS_SECRET=github-apps-json` on the Cloud Run service and grant the control-plane service account both `roles/secretmanager.secretAccessor` and `roles/secretmanager.secretVersionAdder` on that single secret only:
+
+```bash
+gcloud secrets add-iam-policy-binding github-apps-json \
+  --project=<control-plane-project> \
+  --member=serviceAccount:github-runners-manager@<control-plane-project>.iam.gserviceaccount.com \
+  --role=roles/secretmanager.secretVersionAdder
+```
+
 ### Weighted Pools (`pools.json`)
 
 Set `POOL_CONFIG_BUCKET` to the control plane's isolated `gh-config-*` GCS bucket (or `POOL_CONFIG_PATH` locally).
@@ -65,7 +74,17 @@ Use [`gcp/worker/`](../gcp/worker/README.md) to provision VPC, Cloud NAT, local 
 
 ### Admin Panel (`/admin`)
 
-Configure `ADMIN_PASSWORD` (must not match `GOOGLE_CLOUD_PROJECT`) and a stable `SECRET_KEY`. The panel exposes live cross-project CPU/SSD quota usage, inline weight and zone editing, live IAM/template `[Check]`, active VM termination, manual reconcile, and the opt-in Firestore analytics toggle.
+Configure `ADMIN_PASSWORD` (must not match `GOOGLE_CLOUD_PROJECT`) and a stable `SECRET_KEY`. The panel supports Chinese/English switching, custom hover/focus tooltips, smart 10-second live auto-refresh (paused while editing or when the tab is hidden), responsive mobile/desktop layouts, inline weight/zone/template editing, guided keyless pool onboarding with pre-flight IAM/template verification, active VM termination, manual reconcile, and the opt-in Firestore analytics toggle.
+
+To enable optional Firestore analytics on the control-plane project (worker projects do not need Firestore because the control plane centralizes all event writes in one free-tier `(default)` database):
+
+```bash
+gcloud services enable firestore.googleapis.com --project=<control-plane-project>
+gcloud firestore databases create --project=<control-plane-project> --location=<region> --type=firestore-native
+gcloud projects add-iam-policy-binding <control-plane-project> \
+  --member=serviceAccount:github-runners-manager@<control-plane-project>.iam.gserviceaccount.com \
+  --role=roles/datastore.user
+```
 
 ## Architecture Decision Records
 
