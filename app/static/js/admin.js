@@ -5,8 +5,44 @@
     var body = document.body;
     var tooltipEl = document.getElementById("ui-tooltip");
 
+    var catalog = { languages: [], strings: {} };
+    var catalogScript = document.getElementById("i18n-catalog");
+    if (catalogScript && catalogScript.textContent) {
+        try {
+            catalog = JSON.parse(catalogScript.textContent);
+        } catch (e) {
+            catalog = { languages: [], strings: {} };
+        }
+    }
+
+    var langMetaMap = {};
+    (catalog.languages || []).forEach(function (item) {
+        langMetaMap[item.code] = item;
+    });
+
+    var OUTCOME_CLASSES = {
+        created: "state-standby",
+        completed: "state-active",
+        failover: "state-cooldown",
+        failed: "state-error",
+    };
+
+    var VM_STATUS_CLASSES = {
+        running: "state-active",
+        provisioning: "state-standby",
+        staging: "state-standby",
+        stopping: "state-paused",
+        terminated: "state-paused",
+    };
+
+    var PROJECT_ID_RE = /^[a-z][a-z0-9-]{4,28}[a-z0-9]$/;
+    var ZONE_RE = /^[a-z]+-[a-z]+\d+-[a-f]$/;
+
+    var initialLang = root.getAttribute("data-lang") || "en";
+    if (!langMetaMap[initialLang]) initialLang = "en";
+
     var state = {
-        lang: root.getAttribute("data-lang") === "zh" ? "zh" : "en",
+        lang: initialLang,
         autoRefresh: true,
         dirty: false,
         lastSyncMs: Date.now(),
@@ -14,6 +50,7 @@
         tipTarget: null,
         tipTimer: null,
         tipLastHideMs: 0,
+        suppressFocusTipUntil: 0,
     };
 
     function getCookie(name) {
@@ -25,15 +62,72 @@
         document.cookie = name + "=" + encodeURIComponent(value) + "; path=/admin; max-age=31536000; SameSite=Lax";
     }
 
-    function t(en, zh) {
-        return state.lang === "zh" ? zh : en;
+    function parseVars(el) {
+        if (!el) return null;
+        var raw = el.getAttribute("data-vars");
+        if (!raw) return null;
+        try {
+            return JSON.parse(raw);
+        } catch (e) {
+            return null;
+        }
+    }
+
+    function t(key, vars) {
+        var entry = catalog.strings && catalog.strings[key];
+        var text = (entry && (entry[state.lang] || entry.en)) || key;
+        if (vars && typeof vars === "object") {
+            Object.keys(vars).forEach(function (k) {
+                text = text.split("{" + k + "}").join(String(vars[k]));
+            });
+        }
+        return text;
+    }
+
+    function setNodeVars(el, vars) {
+        if (!el) return;
+        if (vars && Object.keys(vars).length > 0) {
+            el.setAttribute("data-vars", JSON.stringify(vars));
+        } else {
+            el.removeAttribute("data-vars");
+        }
+    }
+
+    function syncFieldSelectLabels() {
+        document.querySelectorAll('.ui-select[data-select-kind="field"]').forEach(function (sel) {
+            var activeOpt = sel.querySelector('.ui-select-option[aria-selected="true"]');
+            var valSpan = sel.querySelector(".ui-select-value");
+            if (!activeOpt || !valSpan) return;
+            var optLabel = activeOpt.querySelector(".ui-select-option-label");
+            var key = optLabel ? optLabel.getAttribute("data-i18n") : "";
+            if (key) {
+                valSpan.setAttribute("data-i18n", key);
+                valSpan.textContent = t(key);
+            } else if (optLabel) {
+                valSpan.textContent = optLabel.textContent;
+            }
+        });
+    }
+
+    function syncLangSelectUI() {
+        var langSelect = document.getElementById("lang-select");
+        if (!langSelect) return;
+        var meta = langMetaMap[state.lang] || { code: "en", label: "English", dir: "ltr" };
+        var labelEl = document.getElementById("lang-select-label");
+        if (labelEl) labelEl.textContent = meta.label;
+        langSelect.querySelectorAll(".ui-select-option").forEach(function (opt) {
+            opt.setAttribute("aria-selected", opt.getAttribute("data-value") === state.lang ? "true" : "false");
+        });
     }
 
     function applyLanguage(lang) {
-        state.lang = lang === "zh" ? "zh" : "en";
+        if (!langMetaMap[lang]) lang = "en";
+        var meta = langMetaMap[lang] || { code: "en", label: "English", dir: "ltr" };
+        state.lang = meta.code;
         root.setAttribute("data-lang", state.lang);
         root.setAttribute("lang", state.lang);
-        document.title = t("Runner Pool", "Runner 资源池");
+        root.setAttribute("dir", meta.dir || "ltr");
+        document.title = t("app.title");
 
         try {
             localStorage.setItem("admin_lang", state.lang);
@@ -42,43 +136,54 @@
         }
         setCookie("admin_lang", state.lang);
 
-        var langBtn = document.getElementById("lang-toggle");
-        if (langBtn) {
-            langBtn.textContent = state.lang === "zh" ? "EN" : "中文";
-        }
+        syncLangSelectUI();
 
-        document.querySelectorAll("[data-i18n-en]").forEach(function (el) {
-            var txt = el.getAttribute("data-i18n-" + state.lang);
-            if (txt !== null) {
-                el.textContent = txt;
+        document.querySelectorAll("[data-i18n]").forEach(function (el) {
+            var key = el.getAttribute("data-i18n");
+            if (key) {
+                el.textContent = t(key, parseVars(el));
             }
         });
 
-        document.querySelectorAll("[data-ph-en]").forEach(function (el) {
-            var ph = el.getAttribute("data-ph-" + state.lang);
-            if (ph !== null) {
-                el.setAttribute("placeholder", ph);
+        document.querySelectorAll("[data-ph]").forEach(function (el) {
+            var key = el.getAttribute("data-ph");
+            if (key) {
+                el.setAttribute("placeholder", t(key, parseVars(el)));
             }
         });
 
-        document.querySelectorAll("[data-label-en]").forEach(function (el) {
-            var lbl = el.getAttribute("data-label-" + state.lang);
-            if (lbl !== null) {
-                el.setAttribute("data-label", lbl);
+        document.querySelectorAll("[data-label-key]").forEach(function (el) {
+            var key = el.getAttribute("data-label-key");
+            if (key) {
+                el.setAttribute("data-label", t(key));
             }
         });
 
+        syncFieldSelectLabels();
         updateSyncAgeLabel();
+        if (typeof updateOnboardingSnippets === "function") {
+            updateOnboardingSnippets();
+        }
         if (state.tipTarget && tooltipEl && !tooltipEl.hidden) {
             showTooltip(state.tipTarget, true);
         }
     }
 
-    // --- Custom fixed-position tooltip portal (zero native title attributes) ---
+    // --- Custom fixed-position multi-line top-layer tooltip portal ---
 
     function findTipOwner(node) {
         if (!node || node.nodeType !== 1) return null;
-        return node.closest("[data-tip-en], [data-tip-zh]");
+        return node.closest("[data-tip], [data-tip-raw]");
+    }
+
+    function resolveTipText(target) {
+        if (!target) return "";
+        var key = target.getAttribute("data-tip");
+        if (key) {
+            return t(key, parseVars(target)).replace(/\\n/g, "\n");
+        }
+        var raw = target.getAttribute("data-tip-raw") || "";
+        return raw.replace(/\\n/g, "\n");
     }
 
     function positionTooltip(target) {
@@ -109,9 +214,28 @@
         tooltipEl.style.top = Math.round(top) + "px";
     }
 
+    function hideTooltip() {
+        clearTimeout(state.tipTimer);
+        state.tipTarget = null;
+        if (!tooltipEl) return;
+        tooltipEl.classList.remove("is-visible");
+        if (typeof tooltipEl.hidePopover === "function") {
+            try {
+                tooltipEl.hidePopover();
+            } catch (e) {
+                // Ignore if already closed.
+            }
+        }
+        if (!tooltipEl.hidden) {
+            state.tipLastHideMs = Date.now();
+            tooltipEl.hidden = true;
+        }
+    }
+
     function showTooltip(target, immediate) {
         if (!tooltipEl || !target) return;
-        var text = target.getAttribute("data-tip-" + state.lang) || target.getAttribute("data-tip-en");
+        if (document.querySelector(".ui-select.is-open")) return;
+        var text = resolveTipText(target);
         if (!text) return;
 
         clearTimeout(state.tipTimer);
@@ -120,21 +244,30 @@
 
         state.tipTimer = setTimeout(function () {
             if (!target.isConnected) return;
+            if (document.querySelector(".ui-select.is-open")) return;
             state.tipTarget = target;
             tooltipEl.textContent = text;
             tooltipEl.hidden = false;
+            if (typeof tooltipEl.showPopover === "function") {
+                try {
+                    tooltipEl.hidePopover();
+                } catch (e) {
+                    // Ignore when not currently open.
+                }
+                try {
+                    tooltipEl.showPopover();
+                } catch (e) {
+                    // Fallback to normal fixed positioning.
+                }
+            } else {
+                var host = target.closest("dialog[open]") || document.body;
+                if (tooltipEl.parentNode !== host) {
+                    host.appendChild(tooltipEl);
+                }
+            }
             positionTooltip(target);
             tooltipEl.classList.add("is-visible");
         }, delay);
-    }
-
-    function hideTooltip() {
-        clearTimeout(state.tipTimer);
-        state.tipTarget = null;
-        if (!tooltipEl || tooltipEl.hidden) return;
-        state.tipLastHideMs = Date.now();
-        tooltipEl.classList.remove("is-visible");
-        tooltipEl.hidden = true;
     }
 
     if (tooltipEl) {
@@ -154,10 +287,11 @@
             }
         });
         document.addEventListener("focusin", function (ev) {
+            if (Date.now() < state.suppressFocusTipUntil) return;
             var owner = findTipOwner(ev.target);
-            if (owner) {
-                showTooltip(owner, true);
-            }
+            if (!owner) return;
+            if (owner.matches && !owner.matches(":focus-visible")) return;
+            showTooltip(owner, true);
         });
         document.addEventListener("focusout", function () {
             hideTooltip();
@@ -174,75 +308,218 @@
         window.addEventListener("resize", hideTooltip);
     }
 
-    // --- Language toggle + initial preference sync ---
+    // --- Custom Non-Native Select / Dropdown Controller ---
 
-    var langToggle = document.getElementById("lang-toggle");
-    if (langToggle) {
-        langToggle.addEventListener("click", function () {
-            applyLanguage(state.lang === "zh" ? "en" : "zh");
+    function positionSelectMenu(selectEl) {
+        var trigger = selectEl.querySelector(".ui-select-trigger");
+        var menu = selectEl.querySelector(".ui-select-menu");
+        if (!trigger || !menu) return;
+
+        var rect = trigger.getBoundingClientRect();
+        var margin = 8;
+        var gap = 6;
+        var isField = selectEl.classList.contains("ui-select-field");
+        var isRtl = root.getAttribute("dir") === "rtl";
+
+        menu.style.minWidth = Math.max(isField ? Math.round(rect.width) : 164, Math.round(rect.width)) + "px";
+        if (isField) {
+            menu.style.width = Math.round(rect.width) + "px";
+        } else {
+            menu.style.width = "";
+        }
+
+        menu.style.left = "0px";
+        menu.style.top = "0px";
+        var menuRect = menu.getBoundingClientRect();
+
+        var left;
+        if (isField) {
+            left = rect.left;
+        } else if (isRtl) {
+            left = rect.left;
+        } else {
+            left = rect.right - menuRect.width;
+        }
+        left = Math.max(margin, Math.min(left, window.innerWidth - menuRect.width - margin));
+
+        var top = rect.bottom + gap;
+        if (top + menuRect.height > window.innerHeight - margin && rect.top - gap - menuRect.height >= margin) {
+            top = rect.top - menuRect.height - gap;
+        }
+        top = Math.max(margin, Math.min(top, window.innerHeight - menuRect.height - margin));
+
+        menu.style.left = Math.round(left) + "px";
+        menu.style.top = Math.round(top) + "px";
+    }
+
+    function closeSelect(selectEl, restoreFocus) {
+        if (!selectEl || !selectEl.classList.contains("is-open")) return;
+        var trigger = selectEl.querySelector(".ui-select-trigger");
+        var menu = selectEl.querySelector(".ui-select-menu");
+        selectEl.classList.remove("is-open");
+        if (trigger) trigger.setAttribute("aria-expanded", "false");
+        if (menu) menu.hidden = true;
+        if (restoreFocus && trigger) trigger.focus();
+    }
+
+    function closeAllSelects(restoreFocus) {
+        document.querySelectorAll(".ui-select.is-open").forEach(function (sel) {
+            closeSelect(sel, restoreFocus);
         });
     }
 
-    (function syncInitialLang() {
-        var qs = new URLSearchParams(window.location.search).get("lang");
-        if (qs === "zh" || qs === "en") {
+    function openSelect(selectEl) {
+        if (!selectEl) return;
+        var alreadyOpen = selectEl.classList.contains("is-open");
+        closeAllSelects(false);
+        hideTooltip();
+        if (alreadyOpen) return;
+
+        var trigger = selectEl.querySelector(".ui-select-trigger");
+        var menu = selectEl.querySelector(".ui-select-menu");
+        if (!trigger || !menu) return;
+
+        selectEl.classList.add("is-open");
+        trigger.setAttribute("aria-expanded", "true");
+        menu.hidden = false;
+        positionSelectMenu(selectEl);
+
+        var selectedOpt = menu.querySelector('.ui-select-option[aria-selected="true"]') ||
+            menu.querySelector(".ui-select-option");
+        if (selectedOpt) selectedOpt.focus();
+    }
+
+    function selectOption(selectEl, optEl) {
+        if (!selectEl || !optEl) return;
+        var val = optEl.getAttribute("data-value") || "";
+        var kind = selectEl.getAttribute("data-select-kind") || "field";
+
+        selectEl.querySelectorAll(".ui-select-option").forEach(function (o) {
+            o.setAttribute("aria-selected", o === optEl ? "true" : "false");
+        });
+
+        if (kind === "lang") {
+            closeSelect(selectEl, true);
+            applyLanguage(val);
+            return;
+        }
+
+        var hiddenInput = selectEl.querySelector('input[type="hidden"]');
+        if (hiddenInput) {
+            hiddenInput.value = val;
+            hiddenInput.dispatchEvent(new Event("change", { bubbles: true }));
+        }
+        syncFieldSelectLabels();
+        closeSelect(selectEl, true);
+    }
+
+    document.addEventListener("click", function (ev) {
+        var trigger = ev.target.closest(".ui-select-trigger");
+        if (trigger) {
+            ev.preventDefault();
+            openSelect(trigger.closest(".ui-select"));
+            return;
+        }
+        var opt = ev.target.closest(".ui-select-option");
+        if (opt) {
+            ev.preventDefault();
+            selectOption(opt.closest(".ui-select"), opt);
+            return;
+        }
+        if (!ev.target.closest(".ui-select")) {
+            closeAllSelects(false);
+        }
+    });
+
+    document.addEventListener("keydown", function (ev) {
+        var trigger = ev.target.closest && ev.target.closest(".ui-select-trigger");
+        if (trigger && (ev.key === "ArrowDown" || ev.key === "ArrowUp" || ev.key === "Enter" || ev.key === " ")) {
+            var sel = trigger.closest(".ui-select");
+            if (sel && !sel.classList.contains("is-open")) {
+                ev.preventDefault();
+                openSelect(sel);
+            }
+            return;
+        }
+
+        var openSel = document.querySelector(".ui-select.is-open");
+        if (!openSel) return;
+
+        var options = Array.prototype.slice.call(openSel.querySelectorAll(".ui-select-option"));
+        if (options.length === 0) return;
+
+        if (ev.key === "Escape") {
+            ev.preventDefault();
+            ev.stopPropagation();
+            closeSelect(openSel, true);
+            return;
+        }
+        if (ev.key === "Tab") {
+            closeSelect(openSel, false);
+            return;
+        }
+
+        var idx = options.indexOf(document.activeElement);
+        if (ev.key === "ArrowDown") {
+            ev.preventDefault();
+            options[(idx + 1 + options.length) % options.length].focus();
+        } else if (ev.key === "ArrowUp") {
+            ev.preventDefault();
+            options[(idx - 1 + options.length) % options.length].focus();
+        } else if (ev.key === "Home") {
+            ev.preventDefault();
+            options[0].focus();
+        } else if (ev.key === "End") {
+            ev.preventDefault();
+            options[options.length - 1].focus();
+        } else if ((ev.key === "Enter" || ev.key === " ") && idx >= 0) {
+            ev.preventDefault();
+            selectOption(openSel, options[idx]);
+        }
+    }, true);
+
+    window.addEventListener("resize", function () {
+        document.querySelectorAll(".ui-select.is-open").forEach(positionSelectMenu);
+    });
+    window.addEventListener("scroll", function (ev) {
+        if (ev.target && ev.target.closest && ev.target.closest(".ui-select-menu")) return;
+        document.querySelectorAll(".ui-select.is-open").forEach(positionSelectMenu);
+    }, true);
+
+    // --- Initial language preference sync ---
+
+    function syncInitialLang() {
+        var qs = (new URLSearchParams(window.location.search).get("lang") || "").trim().toLowerCase();
+        if (qs && langMetaMap[qs]) {
             applyLanguage(qs);
             return;
         }
-        var saved = getCookie("admin_lang");
+        var saved = (getCookie("admin_lang") || "").trim().toLowerCase();
         if (!saved) {
             try {
-                saved = localStorage.getItem("admin_lang") || "";
+                saved = (localStorage.getItem("admin_lang") || "").trim().toLowerCase();
             } catch (e) {
                 saved = "";
             }
         }
-        if ((saved === "zh" || saved === "en") && saved !== state.lang) {
+        if (saved && langMetaMap[saved] && saved !== state.lang) {
             applyLanguage(saved);
+        } else {
+            syncLangSelectUI();
         }
-    })();
-
-    // --- Localized confirmation dialogs ---
-
-    document.addEventListener("click", function (ev) {
-        var btn = ev.target.closest("button[type='submit']");
-        if (!btn) return;
-        if (state.dirty && btn.id !== "save-pools-btn") {
-            var dirtyMsg = t(
-                "You have unsaved pool edits that will be lost. Continue?",
-                "当前有尚未保存的池子修改，继续操作会丢失这些修改，确认继续吗？"
-            );
-            if (!window.confirm(dirtyMsg)) {
-                ev.preventDefault();
-                return;
-            }
-        }
-        var msg = btn.getAttribute("data-confirm-" + state.lang) || btn.getAttribute("data-confirm-en");
-        if (msg && !window.confirm(msg)) {
-            ev.preventDefault();
-        }
-    });
-
-    document.addEventListener("submit", function (ev) {
-        var form = ev.target;
-        if (!form || !form.getAttribute) return;
-        var msg = form.getAttribute("data-confirm-" + state.lang) || form.getAttribute("data-confirm-en");
-        if (msg && !window.confirm(msg)) {
-            ev.preventDefault();
-        }
-    });
+    }
 
     // --- Copy buttons ---
 
     function copyText(text, btn) {
         function markCopied() {
-            var origEn = btn.getAttribute("data-i18n-en") || btn.textContent;
-            var origZh = btn.getAttribute("data-i18n-zh") || origEn;
-            btn.textContent = t("Copied", "已复制");
+            var origKey = btn.getAttribute("data-i18n");
+            var origText = btn.textContent;
+            btn.textContent = t("btn.copied");
             btn.classList.add("btn-active");
             setTimeout(function () {
                 btn.classList.remove("btn-active");
-                btn.textContent = state.lang === "zh" ? origZh : origEn;
+                btn.textContent = origKey ? t(origKey, parseVars(btn)) : origText;
             }, 1500);
         }
         if (navigator.clipboard && navigator.clipboard.writeText) {
@@ -285,8 +562,9 @@
         }
     });
 
-    // Exit early on login page (only language & tooltips are needed).
+    // Exit early on login page (only language select & tooltips are needed).
     if (!body.classList.contains("admin-body")) {
+        syncInitialLang();
         return;
     }
 
@@ -298,6 +576,147 @@
     var cpProject = body.getAttribute("data-cp-project") || "<control-plane-project>";
     var cpRegion = body.getAttribute("data-cp-region") || "asia-east2";
     var cpSa = body.getAttribute("data-cp-sa") || ("github-runners-manager@" + cpProject + ".iam.gserviceaccount.com");
+
+    // --- Modal Dialog Controller ---
+
+    function openDialog(dialog, opener, focusSelector) {
+        if (!dialog) return;
+        closeAllSelects(false);
+        hideTooltip();
+        dialog._opener = opener || document.activeElement;
+        state.suppressFocusTipUntil = Date.now() + 120;
+        if (typeof dialog.showModal === "function") {
+            if (!dialog.open) dialog.showModal();
+        } else {
+            dialog.setAttribute("open", "");
+        }
+        if (focusSelector) {
+            var target = dialog.querySelector(focusSelector);
+            if (target) {
+                try {
+                    target.focus({ preventScroll: true });
+                } catch (e) {
+                    target.focus();
+                }
+            }
+        }
+    }
+
+    function closeDialog(dialog) {
+        if (!dialog) return;
+        closeAllSelects(false);
+        hideTooltip();
+        if (typeof dialog.close === "function") {
+            if (dialog.open) dialog.close();
+        } else {
+            dialog.removeAttribute("open");
+        }
+        if (dialog._opener && dialog._opener.isConnected && typeof dialog._opener.focus === "function") {
+            dialog._opener.focus();
+        }
+    }
+
+    document.querySelectorAll("dialog.ui-dialog").forEach(function (dialog) {
+        dialog.addEventListener("click", function (ev) {
+            if (ev.target === dialog) {
+                closeDialog(dialog);
+            }
+        });
+        dialog.addEventListener("cancel", function (ev) {
+            var openSel = dialog.querySelector(".ui-select.is-open");
+            if (openSel) {
+                ev.preventDefault();
+                closeSelect(openSel, true);
+                return;
+            }
+            hideTooltip();
+        });
+        dialog.addEventListener("close", function () {
+            dialog.querySelectorAll(".ui-select.is-open").forEach(function (sel) {
+                closeSelect(sel, false);
+            });
+            hideTooltip();
+        });
+    });
+
+    document.addEventListener("click", function (ev) {
+        var closeBtn = ev.target.closest("[data-dialog-close]");
+        if (!closeBtn) return;
+        var dialog = closeBtn.closest("dialog.ui-dialog");
+        if (dialog) closeDialog(dialog);
+    });
+
+    // --- Modal Confirm Dialog (replaces browser-native window.confirm) ---
+
+    var confirmDialog = document.getElementById("confirm-dialog");
+    var confirmTitleEl = document.getElementById("confirm-dialog-title");
+    var confirmMsgEl = document.getElementById("confirm-dialog-message");
+    var confirmAcceptBtn = document.getElementById("confirm-accept-btn");
+    var pendingConfirmAction = null;
+
+    function askConfirm(titleKey, messageText, isDanger, opener, onConfirm) {
+        if (!confirmDialog || !confirmMsgEl || !confirmAcceptBtn) {
+            if (window.confirm(messageText)) onConfirm();
+            return;
+        }
+        if (confirmTitleEl) {
+            confirmTitleEl.setAttribute("data-i18n", titleKey);
+            confirmTitleEl.textContent = t(titleKey);
+        }
+        confirmMsgEl.textContent = messageText;
+        confirmAcceptBtn.classList.toggle("btn-danger", Boolean(isDanger));
+        confirmAcceptBtn.classList.toggle("btn-primary", !isDanger);
+        pendingConfirmAction = onConfirm;
+        openDialog(confirmDialog, opener, "#confirm-accept-btn");
+    }
+
+    if (confirmAcceptBtn && confirmDialog) {
+        confirmAcceptBtn.addEventListener("click", function () {
+            var cb = pendingConfirmAction;
+            pendingConfirmAction = null;
+            closeDialog(confirmDialog);
+            if (typeof cb === "function") cb();
+        });
+        confirmDialog.addEventListener("close", function () {
+            pendingConfirmAction = null;
+        });
+    }
+
+    document.addEventListener("click", function (ev) {
+        var btn = ev.target.closest("button[type='submit']");
+        if (!btn) return;
+        if (btn.dataset.confirmedOnce === "1") {
+            delete btn.dataset.confirmedOnce;
+            return;
+        }
+        if (btn.closest("#add-app-dialog")) return;
+
+        var needsDirtyConfirm = state.dirty && btn.id !== "save-pools-btn";
+        var confirmKey = btn.getAttribute("data-confirm");
+        if (!needsDirtyConfirm && !confirmKey) return;
+
+        ev.preventDefault();
+        var parts = [];
+        if (confirmKey) {
+            parts.push(t(confirmKey, parseVars(btn)));
+        }
+        if (needsDirtyConfirm) {
+            parts.push(t("dirty.confirm_body"));
+        }
+        var titleKey = confirmKey ? "dialog.confirm_title" : "dirty.confirm_title";
+        var isDanger = btn.getAttribute("data-confirm-danger") === "1";
+        var targetForm = btn.form || btn.closest("form");
+
+        askConfirm(titleKey, parts.join("\n\n"), isDanger, btn, function () {
+            if (!targetForm) return;
+            btn.dataset.confirmedOnce = "1";
+            if (typeof targetForm.requestSubmit === "function") {
+                targetForm.requestSubmit(btn);
+            } else {
+                btn.click();
+            }
+        });
+    });
 
     // --- Dirty-form tracking for existing pools ---
 
@@ -332,10 +751,10 @@
         });
     }
 
-    // --- Guided + Add pool onboarding drawer & dynamic snippets ---
+    // --- Modal + Add Pool onboarding dialog & dynamic snippets ---
 
-    var toggleAddBtn = document.getElementById("toggle-add-pool-btn");
-    var addDrawer = document.getElementById("add-pool-drawer");
+    var openAddPoolBtn = document.getElementById("open-add-pool-btn");
+    var addPoolDialog = document.getElementById("add-pool-dialog");
     var newProjectInput = document.getElementById("new-project-input");
     var newZonesInput = document.getElementById("new-zones-input");
     var newTemplatesInput = document.getElementById("new-templates-input");
@@ -345,9 +764,6 @@
     var copyStep2Btn = document.getElementById("copy-step2-btn");
     var preflightBtn = document.getElementById("preflight-btn");
     var preflightBox = document.getElementById("preflight-results");
-
-    var PROJECT_ID_RE = /^[a-z][a-z0-9-]{4,28}[a-z0-9]$/;
-    var ZONE_RE = /^[a-z]+-[a-z]+\d+-[a-f]$/;
 
     function parseValidZones(zonesStr) {
         var items = (zonesStr || "").split(",").map(function (z) {
@@ -384,13 +800,13 @@
 
         if (snippet1) {
             snippet1.textContent = [
-                "# Run with worker project owner account:",
+                t("snippet.worker_comment"),
                 "gcloud services enable compute.googleapis.com iam.googleapis.com \\",
                 "  cloudresourcemanager.googleapis.com serviceusage.googleapis.com \\",
                 "  --project='" + proj + "'",
                 "WORKER_NUM=$(gcloud projects describe '" + proj + "' --format='value(projectNumber)')",
                 "",
-                "# Run with control-plane project owner account:",
+                t("snippet.cp_comment"),
                 "for SA in \"service-${WORKER_NUM}@compute-system.iam.gserviceaccount.com\" \\",
                 "          \"${WORKER_NUM}@cloudservices.gserviceaccount.com\" \\",
                 "          '" + cpSa + "'; do",
@@ -418,17 +834,10 @@
         }
     }
 
-    if (toggleAddBtn && addDrawer) {
-        toggleAddBtn.addEventListener("click", function () {
-            var opening = addDrawer.hidden;
-            addDrawer.hidden = !opening;
-            toggleAddBtn.setAttribute("aria-expanded", opening ? "true" : "false");
-            toggleAddBtn.classList.toggle("btn-active", opening);
-            if (opening) {
-                updateOnboardingSnippets();
-                var keyInput = document.getElementById("new-key-input");
-                if (keyInput) keyInput.focus();
-            }
+    if (openAddPoolBtn && addPoolDialog) {
+        openAddPoolBtn.addEventListener("click", function () {
+            updateOnboardingSnippets();
+            openDialog(addPoolDialog, openAddPoolBtn, "#new-key-input");
         });
     }
 
@@ -448,21 +857,14 @@
             return;
         }
 
-        var labels = {
-            quotas: { en: "Quotas", zh: "配额" },
-            templates: { en: "Templates", zh: "模板" },
-            zones: { en: "Zones", zh: "可用区" },
-        };
-
         ["quotas", "templates", "zones"].forEach(function (k) {
             var item = data.checks && data.checks[k];
             if (!item) return;
             var pill = document.createElement("span");
             pill.className = "pill " + (item.ok ? "state-active" : "state-error");
-            var suffix = ": " + (item.ok ? "OK" : "FAIL") + " · " + (item.detail || "");
-            pill.setAttribute("data-i18n-en", labels[k].en + suffix);
-            pill.setAttribute("data-i18n-zh", labels[k].zh + suffix);
-            pill.textContent = t(labels[k].en, labels[k].zh) + suffix;
+            var label = t("preflight." + k);
+            var statusWord = t(item.ok ? "preflight.pass" : "preflight.fail");
+            pill.textContent = label + ": " + statusWord + " · " + (item.detail || "");
             preflightBox.appendChild(pill);
         });
     }
@@ -474,7 +876,7 @@
             var templates = newTemplatesInput ? newTemplatesInput.value.trim() : "";
             preflightBtn.disabled = true;
             if (preflightBox) {
-                preflightBox.textContent = t("Testing cross-project IAM & templates...", "正在检测跨项目 IAM、配额与模板...");
+                preflightBox.textContent = t("preflight.testing");
             }
             fetch(preflightUrl, {
                 method: "POST",
@@ -497,33 +899,28 @@
         });
     }
 
-    // --- Zero-CLI GitHub App Manifest onboarding drawer ---
+    // --- Modal + Connect GitHub App dialog ---
 
-    var toggleAddAppBtn = document.getElementById("toggle-add-app-btn");
-    var addAppDrawer = document.getElementById("add-app-drawer");
+    var openAddAppBtn = document.getElementById("open-add-app-btn");
+    var addAppDialog = document.getElementById("add-app-dialog");
     var addAppForm = document.getElementById("add-app-form");
-    var appTargetSelect = document.getElementById("app-target-select");
+    var appTargetInput = document.getElementById("app-target-input");
     var appOrgField = document.getElementById("app-org-field");
     var appKeyInput = document.getElementById("app-key-input");
     var appOrgInput = document.getElementById("app-org-input");
     var appManifestBtn = document.getElementById("app-manifest-submit");
     var addAppError = document.getElementById("add-app-error");
 
-    if (toggleAddAppBtn && addAppDrawer) {
-        toggleAddAppBtn.addEventListener("click", function () {
-            var opening = addAppDrawer.hidden;
-            addAppDrawer.hidden = !opening;
-            toggleAddAppBtn.setAttribute("aria-expanded", opening ? "true" : "false");
-            toggleAddAppBtn.classList.toggle("btn-active", opening);
-            if (opening && appKeyInput) {
-                appKeyInput.focus();
-            }
+    if (openAddAppBtn && addAppDialog) {
+        openAddAppBtn.addEventListener("click", function () {
+            if (addAppError) addAppError.textContent = "";
+            openDialog(addAppDialog, openAddAppBtn, "#app-key-input");
         });
     }
 
     function syncAppTargetField() {
-        if (!appTargetSelect || !appOrgField) return;
-        var isOrg = appTargetSelect.value === "org";
+        if (!appTargetInput || !appOrgField) return;
+        var isOrg = appTargetInput.value === "org";
         appOrgField.hidden = !isOrg;
         if (appOrgInput) {
             appOrgInput.required = isOrg;
@@ -531,8 +928,8 @@
         }
     }
 
-    if (appTargetSelect && appOrgField) {
-        appTargetSelect.addEventListener("change", syncAppTargetField);
+    if (appTargetInput && appOrgField) {
+        appTargetInput.addEventListener("change", syncAppTargetField);
         syncAppTargetField();
     }
 
@@ -542,7 +939,7 @@
             if (addAppError) addAppError.textContent = "";
             if (appManifestBtn) appManifestBtn.disabled = true;
 
-            var targetType = appTargetSelect ? appTargetSelect.value : "org";
+            var targetType = appTargetInput ? appTargetInput.value : "org";
             var payload = {
                 app_key: appKeyInput ? appKeyInput.value.trim() : "",
                 target_type: targetType,
@@ -567,7 +964,7 @@
                         if (addAppError) {
                             var pill = document.createElement("span");
                             pill.className = "pill state-error";
-                            pill.textContent = (res.data && res.data.error) || "Request failed";
+                            pill.textContent = (res.data && res.data.error) || t("manifest.err_failed");
                             addAppError.textContent = "";
                             addAppError.appendChild(pill);
                         }
@@ -598,7 +995,7 @@
         });
     }
 
-    // --- Smart 10s auto-refresh (pauses while editing or hidden) ---
+    // --- Smart 10s auto-refresh (pauses while editing, in dialogs/menus, or hidden) ---
 
     var autoToggleBtn = document.getElementById("auto-refresh-toggle");
     var manualRefreshBtn = document.getElementById("manual-refresh-btn");
@@ -606,21 +1003,27 @@
 
     function updateSyncAgeLabel() {
         if (!syncAgeEl) return;
+        if (syncAgeEl.getAttribute("data-i18n") === "sync.sign_in_again") {
+            syncAgeEl.textContent = t("sync.sign_in_again");
+            return;
+        }
         var secs = Math.max(0, Math.floor((Date.now() - state.lastSyncMs) / 1000));
         if (secs < 2) {
-            syncAgeEl.textContent = t("Just updated", "刚刚更新");
+            syncAgeEl.textContent = t("sync.just_now");
         } else {
-            syncAgeEl.textContent = t("Updated " + secs + "s ago", secs + " 秒前更新");
+            syncAgeEl.textContent = t("sync.ago", { sec: secs });
         }
     }
 
-    function makeCell(text, labelEn, labelZh, classes) {
+    function makeCell(text, labelKey, classes) {
         var td = document.createElement("td");
         if (classes) td.className = classes;
-        td.setAttribute("data-label-en", labelEn);
-        td.setAttribute("data-label-zh", labelZh);
-        td.setAttribute("data-label", t(labelEn, labelZh));
-        td.textContent = text;
+        td.setAttribute("data-label-key", labelKey);
+        td.setAttribute("data-label", t(labelKey));
+        var span = document.createElement("span");
+        span.className = "ltr-token";
+        span.textContent = text;
+        td.appendChild(span);
         return td;
     }
 
@@ -634,9 +1037,8 @@
             var tdEmpty = document.createElement("td");
             tdEmpty.colSpan = 9;
             tdEmpty.className = "empty-row";
-            tdEmpty.setAttribute("data-i18n-en", "No active instances");
-            tdEmpty.setAttribute("data-i18n-zh", "当前无运行中实例");
-            tdEmpty.textContent = t("No active instances", "当前无运行中实例");
+            tdEmpty.setAttribute("data-i18n", "empty.instances");
+            tdEmpty.textContent = t("empty.instances");
             trEmpty.appendChild(tdEmpty);
             tbody.appendChild(trEmpty);
             return;
@@ -644,37 +1046,39 @@
 
         instances.forEach(function (vm) {
             var tr = document.createElement("tr");
-            tr.appendChild(makeCell(vm.name, "Instance", "实例名", "mono"));
-            tr.appendChild(makeCell(vm.pool_key, "Pool", "池", "mono"));
-            tr.appendChild(makeCell(vm.zone, "Zone", "可用区", "mono"));
-            tr.appendChild(makeCell(vm.template, "Template", "模板", "mono"));
-            tr.appendChild(makeCell(vm.repo, "Repo", "仓库", "mono"));
-            tr.appendChild(makeCell(vm.app, "App", "应用", "mono"));
+            tr.appendChild(makeCell(vm.name, "col.instance", "mono"));
+            tr.appendChild(makeCell(vm.pool_key, "col.pool_short", "mono"));
+            tr.appendChild(makeCell(vm.zone, "col.zone", "mono"));
+            tr.appendChild(makeCell(vm.template, "col.template", "mono"));
+            tr.appendChild(makeCell(vm.repo, "col.repo", "mono"));
+            tr.appendChild(makeCell(vm.app, "col.app_short", "mono"));
 
             var tdStatus = document.createElement("td");
-            tdStatus.setAttribute("data-label-en", "Status");
-            tdStatus.setAttribute("data-label-zh", "状态");
-            tdStatus.setAttribute("data-label", t("Status", "状态"));
+            tdStatus.setAttribute("data-label-key", "col.status");
+            tdStatus.setAttribute("data-label", t("col.status"));
+            var stLow = String(vm.status || "running").toLowerCase();
             var pill = document.createElement("span");
-            pill.className = "pill state-active";
-            pill.textContent = vm.status;
+            pill.className = "pill " + (VM_STATUS_CLASSES[stLow] || "state-active");
+            if (VM_STATUS_CLASSES[stLow]) {
+                pill.setAttribute("data-i18n", "vm.status." + stLow);
+                pill.textContent = t("vm.status." + stLow);
+            } else {
+                pill.textContent = vm.status || "—";
+            }
             tdStatus.appendChild(pill);
             tr.appendChild(tdStatus);
 
-            tr.appendChild(makeCell(vm.age, "Age", "运行时长", "num mono"));
+            tr.appendChild(makeCell(vm.age, "col.age", "num mono"));
 
             var tdAct = document.createElement("td");
             tdAct.className = "actions";
-            tdAct.setAttribute("data-label-en", "Action");
-            tdAct.setAttribute("data-label-zh", "操作");
-            tdAct.setAttribute("data-label", t("Action", "操作"));
+            tdAct.setAttribute("data-label-key", "col.action");
+            tdAct.setAttribute("data-label", t("col.action"));
 
             var form = document.createElement("form");
             form.method = "post";
             form.action = deleteUrl;
             form.className = "inline-form";
-            form.setAttribute("data-confirm-en", "Terminate " + vm.name + "?");
-            form.setAttribute("data-confirm-zh", "确认立即销毁 " + vm.name + "？");
 
             [
                 ["csrf_token", csrfToken],
@@ -692,11 +1096,12 @@
             var btn = document.createElement("button");
             btn.type = "submit";
             btn.className = "btn-link btn-danger-link";
-            btn.setAttribute("data-i18n-en", "Delete");
-            btn.setAttribute("data-i18n-zh", "销毁");
-            btn.setAttribute("data-tip-en", "Force-delete runner VM " + vm.name + " in " + vm.zone);
-            btn.setAttribute("data-tip-zh", "强制删除位于 " + vm.zone + " 的实例 " + vm.name);
-            btn.textContent = t("Delete", "销毁");
+            btn.setAttribute("data-confirm", "confirm.delete_instance");
+            btn.setAttribute("data-confirm-danger", "1");
+            btn.setAttribute("data-i18n", "btn.delete");
+            btn.setAttribute("data-tip", "tip.delete_instance");
+            setNodeVars(btn, { name: vm.name, zone: vm.zone });
+            btn.textContent = t("btn.delete");
             form.appendChild(btn);
 
             tdAct.appendChild(form);
@@ -728,21 +1133,20 @@
                 var tdE = document.createElement("td");
                 tdE.colSpan = 6;
                 tdE.className = "empty-row";
-                tdE.setAttribute("data-i18n-en", "No recorded events yet");
-                tdE.setAttribute("data-i18n-zh", "暂无已记录的调度事件");
-                tdE.textContent = t("No recorded events yet", "暂无已记录的调度事件");
+                tdE.setAttribute("data-i18n", "empty.analytics_pool");
+                tdE.textContent = t("empty.analytics_pool");
                 trE.appendChild(tdE);
                 poolTbody.appendChild(trE);
             } else {
                 byPool.forEach(function (row) {
                     var tr = document.createElement("tr");
-                    tr.appendChild(makeCell(row.pool_key || "—", "Pool", "池", "mono"));
-                    tr.appendChild(makeCell(String(row.created || 0), "Created", "已建机", "num mono"));
-                    tr.appendChild(makeCell(String(row.completed || 0), "Completed", "已完成", "num mono"));
-                    tr.appendChild(makeCell(String(row.failover || 0), "Failover", "故障转移", "num mono"));
-                    tr.appendChild(makeCell(String(row.failed || 0), "Failed", "失败", "num mono"));
+                    tr.appendChild(makeCell(row.pool_key || "—", "col.pool_short", "mono"));
+                    tr.appendChild(makeCell(String(row.created || 0), "col.created", "num mono"));
+                    tr.appendChild(makeCell(String(row.completed || 0), "col.completed", "num mono"));
+                    tr.appendChild(makeCell(String(row.failover || 0), "col.failover", "num mono"));
+                    tr.appendChild(makeCell(String(row.failed || 0), "col.failed", "num mono"));
                     var ts = row.last_used_at ? row.last_used_at.slice(0, 19).replace("T", " ") : "—";
-                    tr.appendChild(makeCell(ts, "Last Used", "最近使用", "num mono"));
+                    tr.appendChild(makeCell(ts, "col.last_used", "num mono"));
                     poolTbody.appendChild(tr);
                 });
             }
@@ -757,32 +1161,36 @@
                 var tdR = document.createElement("td");
                 tdR.colSpan = 7;
                 tdR.className = "empty-row";
-                tdR.setAttribute("data-i18n-en", "No recent events");
-                tdR.setAttribute("data-i18n-zh", "暂无近期记录");
-                tdR.textContent = t("No recent events", "暂无近期记录");
+                tdR.setAttribute("data-i18n", "empty.analytics_recent");
+                tdR.textContent = t("empty.analytics_recent");
                 trR.appendChild(tdR);
                 recentTbody.appendChild(trR);
             } else {
                 recent.forEach(function (ev) {
                     var tr = document.createElement("tr");
                     var ts = ev.created_at ? ev.created_at.slice(0, 19).replace("T", " ") : "—";
-                    tr.appendChild(makeCell(ts, "Time", "时间", "mono"));
-                    tr.appendChild(makeCell(ev.pool_key || "—", "Pool", "池", "mono"));
-                    tr.appendChild(makeCell(ev.zone || "—", "Zone", "可用区", "mono"));
-                    tr.appendChild(makeCell(ev.template || "—", "Template", "模板", "mono"));
-                    tr.appendChild(makeCell(ev.repo || "—", "Repo", "仓库", "mono"));
+                    tr.appendChild(makeCell(ts, "col.time", "mono"));
+                    tr.appendChild(makeCell(ev.pool_key || "—", "col.pool_short", "mono"));
+                    tr.appendChild(makeCell(ev.zone || "—", "col.zone", "mono"));
+                    tr.appendChild(makeCell(ev.template || "—", "col.template", "mono"));
+                    tr.appendChild(makeCell(ev.repo || "—", "col.repo", "mono"));
 
                     var tdOut = document.createElement("td");
-                    tdOut.setAttribute("data-label-en", "Outcome");
-                    tdOut.setAttribute("data-label-zh", "结果");
-                    tdOut.setAttribute("data-label", t("Outcome", "结果"));
+                    tdOut.setAttribute("data-label-key", "col.outcome");
+                    tdOut.setAttribute("data-label", t("col.outcome"));
+                    var outKey = String(ev.outcome || "").toLowerCase();
                     var pill = document.createElement("span");
-                    pill.className = "pill";
-                    pill.textContent = ev.outcome || "—";
+                    pill.className = "pill" + (OUTCOME_CLASSES[outKey] ? " " + OUTCOME_CLASSES[outKey] : "");
+                    if (OUTCOME_CLASSES[outKey]) {
+                        pill.setAttribute("data-i18n", "outcome." + outKey);
+                        pill.textContent = t("outcome." + outKey);
+                    } else {
+                        pill.textContent = ev.outcome || "—";
+                    }
                     tdOut.appendChild(pill);
                     tr.appendChild(tdOut);
 
-                    tr.appendChild(makeCell(ev.reason || "", "Reason", "原因", "mono"));
+                    tr.appendChild(makeCell(ev.reason || "", "col.reason", "mono"));
                     recentTbody.appendChild(tr);
                 });
             }
@@ -799,9 +1207,9 @@
         var analyticsText = document.getElementById("analytics-state-text");
         if (analyticsBtn) analyticsBtn.classList.toggle("btn-active", Boolean(data.analytics_enabled));
         if (analyticsText) {
-            analyticsText.setAttribute("data-i18n-en", data.analytics_enabled ? "On" : "Off");
-            analyticsText.setAttribute("data-i18n-zh", data.analytics_enabled ? "开" : "关");
-            analyticsText.textContent = data.analytics_enabled ? t("On", "开") : t("Off", "关");
+            var aKey = data.analytics_enabled ? "nav.on" : "nav.off";
+            analyticsText.setAttribute("data-i18n", aKey);
+            analyticsText.textContent = t(aKey);
         }
 
         var canSyncInputs = !state.dirty && !isEditingAnyForm();
@@ -819,48 +1227,34 @@
             if (cpuCell) cpuCell.textContent = pool.cpu_text;
             if (ssdCell) ssdCell.textContent = pool.ssd_text;
             if (statePill) {
+                var code = pool.state_code || "active";
+                var cdRem = pool.cooldown_rem || 0;
                 statePill.className = "pill " + pool.state_class;
-                statePill.setAttribute("data-i18n-en", pool.state_label_en);
-                statePill.setAttribute("data-i18n-zh", pool.state_label_zh);
-                statePill.textContent = state.lang === "zh" ? pool.state_label_zh : pool.state_label_en;
+                statePill.setAttribute("data-state-code", code);
+                statePill.setAttribute("data-cooldown-rem", String(cdRem));
+                statePill.setAttribute("data-i18n", "pool.state." + code);
+                setNodeVars(statePill, code === "cooldown" ? { sec: cdRem } : null);
+                statePill.textContent = t("pool.state." + code, code === "cooldown" ? { sec: cdRem } : null);
             }
             if (toggleBtn) {
                 var needsResume = Boolean(pool.archived || !pool.enabled);
-                toggleBtn.setAttribute("data-i18n-en", needsResume ? "Resume" : "Pause");
-                toggleBtn.setAttribute("data-i18n-zh", needsResume ? "恢复" : "暂停");
-                toggleBtn.setAttribute(
-                    "data-tip-en",
-                    needsResume
-                        ? "Re-enable dispatching new jobs to " + pool.key
-                        : "Pause new dispatches to " + pool.key + " without interrupting running VMs"
-                );
-                toggleBtn.setAttribute(
-                    "data-tip-zh",
-                    needsResume
-                        ? "恢复向 " + pool.key + " 分配新作业"
-                        : "暂停向 " + pool.key + " 派发新作业，运行中 VM 不受影响"
-                );
-                toggleBtn.textContent = needsResume ? t("Resume", "恢复") : t("Pause", "暂停");
+                var tKey = needsResume ? "btn.resume" : "btn.pause";
+                var tipKey = needsResume ? "tip.pool_resume" : "tip.pool_pause";
+                toggleBtn.setAttribute("data-i18n", tKey);
+                toggleBtn.setAttribute("data-tip", tipKey);
+                setNodeVars(toggleBtn, { key: pool.key });
+                toggleBtn.textContent = t(tKey);
             }
             if (removeBtn) {
                 var archiving = pool.vm_count > 0;
-                removeBtn.setAttribute("data-i18n-en", archiving ? "Archive" : "Remove");
-                removeBtn.setAttribute("data-i18n-zh", archiving ? "归档" : "移除");
-                removeBtn.setAttribute("data-confirm-en", (archiving ? "Archive" : "Remove") + " pool " + pool.key + "?");
-                removeBtn.setAttribute("data-confirm-zh", (archiving ? "归档" : "移除") + "池 " + pool.key + "？");
-                removeBtn.setAttribute(
-                    "data-tip-en",
-                    archiving
-                        ? "Archive pool while active VMs finish draining (stops new jobs)"
-                        : "Remove idle pool from configuration"
-                );
-                removeBtn.setAttribute(
-                    "data-tip-zh",
-                    archiving
-                        ? "归档工作池并等待运行中 VM 排空，不再分配新作业"
-                        : "从配置中移除空闲工作池"
-                );
-                removeBtn.textContent = archiving ? t("Archive", "归档") : t("Remove", "移除");
+                var rKey = archiving ? "btn.archive" : "btn.remove";
+                var cKey = archiving ? "confirm.archive_pool" : "confirm.remove_pool";
+                var rTip = archiving ? "tip.pool_archive" : "tip.pool_remove";
+                removeBtn.setAttribute("data-i18n", rKey);
+                removeBtn.setAttribute("data-confirm", cKey);
+                removeBtn.setAttribute("data-tip", rTip);
+                setNodeVars(removeBtn, { key: pool.key });
+                removeBtn.textContent = t(rKey);
             }
             if (canSyncInputs && poolsForm) {
                 var zIn = poolsForm.querySelector('input[name="zones_' + pool.key + '"]');
@@ -895,15 +1289,13 @@
     }
 
     function isEditingAnyForm() {
+        if (document.querySelector("dialog.ui-dialog[open]")) return true;
+        if (document.querySelector(".ui-select.is-open")) return true;
         var active = document.activeElement;
         if (!active || (active.tagName !== "INPUT" && active.tagName !== "SELECT" && active.tagName !== "TEXTAREA")) {
             return false;
         }
-        return Boolean(
-            (poolsForm && poolsForm.contains(active)) ||
-            (addDrawer && addDrawer.contains(active)) ||
-            (addAppDrawer && addAppDrawer.contains(active))
-        );
+        return Boolean(poolsForm && poolsForm.contains(active));
     }
 
     function markSessionExpired() {
@@ -914,12 +1306,12 @@
         }
         var lbl = document.getElementById("auto-refresh-label");
         if (lbl) {
-            lbl.setAttribute("data-i18n-en", "Session expired");
-            lbl.setAttribute("data-i18n-zh", "登录已过期");
-            lbl.textContent = t("Session expired", "登录已过期");
+            lbl.setAttribute("data-i18n", "sync.expired");
+            lbl.textContent = t("sync.expired");
         }
         if (syncAgeEl) {
-            syncAgeEl.textContent = t("Sign in again to resume", "请重新登录");
+            syncAgeEl.setAttribute("data-i18n", "sync.sign_in_again");
+            syncAgeEl.textContent = t("sync.sign_in_again");
         }
     }
 
@@ -968,11 +1360,12 @@
         autoToggleBtn.addEventListener("click", function () {
             state.autoRefresh = !state.autoRefresh;
             autoToggleBtn.classList.toggle("btn-active", state.autoRefresh);
+            autoToggleBtn.classList.remove("state-error");
             var lbl = document.getElementById("auto-refresh-label");
             if (lbl) {
-                lbl.setAttribute("data-i18n-en", state.autoRefresh ? "Auto 10s" : "Auto Off");
-                lbl.setAttribute("data-i18n-zh", state.autoRefresh ? "自动 10s" : "自动关");
-                lbl.textContent = state.autoRefresh ? t("Auto 10s", "自动 10s") : t("Auto Off", "自动关");
+                var key = state.autoRefresh ? "nav.auto_10s" : "nav.auto_off";
+                lbl.setAttribute("data-i18n", key);
+                lbl.textContent = t(key);
             }
             if (state.autoRefresh) refreshNow(true);
         });
@@ -997,4 +1390,6 @@
             refreshNow(false);
         }
     });
+
+    syncInitialLang();
 })();

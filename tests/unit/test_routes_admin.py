@@ -561,3 +561,106 @@ class TestAdminPoolAndInstanceOperations:
         assert page.status_code == 200
         assert b"readonly" in page.data
         assert b"/admin/pools/default/toggle" not in page.data
+
+    @patch("app.routes.admin.AnalyticsService")
+    @patch("app.routes.admin.GCloudClient")
+    def test_seven_languages_rtl_custom_select_dialogs_and_localized_outcome_pills(
+        self, mock_gc_cls, mock_analytics_cls, client, monkeypatch, tmp_path
+    ):
+        monkeypatch.setenv("ADMIN_PASSWORD", "strong-admin-password-123")
+        monkeypatch.setenv("POOL_CONFIG_PATH", str(tmp_path))
+        monkeypatch.setenv("GOOGLE_CLOUD_PROJECT", "example-ctrl")
+        monkeypatch.setenv("GITHUB_APPS_SECRET", "github-apps-json")
+        monkeypatch.setenv(
+            "GITHUB_APPS_JSON",
+            '[{"key":"personal","app_id":"1001","installation_id":"5001","private_key":"P1","webhook_secret":"W1"}]',
+        )
+        store = PoolStore(local_path=str(tmp_path))
+        store.save_config(
+            {
+                "analytics_firestore_enabled": True,
+                "pools": [
+                    {"key": "p1", "project_id": "example-p1", "zones": ["asia-east2-a"], "weight": 50, "enabled": True}
+                ],
+            }
+        )
+        mock_gc = mock_gc_cls.return_value
+        mock_gc.get_project_quotas.return_value = {"cpus_all_regions": (4.0, 64.0), "ssd_total_gb": (50.0, 2000.0)}
+        mock_gc.list_runner_instances.return_value = [
+            {
+                "name": "gcp-runner-p1-aaaabbbbccccdddd",
+                "status": "RUNNING",
+                "creation_timestamp": "2026-12-19T08:00:00Z",
+                "zone": "asia-east2-a",
+                "project_id": "example-p1",
+                "labels": {"gha-runner": "gcp-mid", "gha-owner": "org", "gha-repo": "repo", "gha-app": "personal"},
+            }
+        ]
+        mock_analytics_cls.return_value.get_summary.return_value = {
+            "by_pool": [
+                {
+                    "pool_key": "p1",
+                    "created": 7,
+                    "completed": 7,
+                    "failover": 0,
+                    "failed": 0,
+                    "last_used_at": "2026-12-19T08:21:53Z",
+                }
+            ],
+            "recent": [
+                {
+                    "created_at": "2026-12-19T08:21:53Z",
+                    "pool_key": "p1",
+                    "zone": "asia-east2-a",
+                    "template": "gcp-mid",
+                    "repo": "org/repo",
+                    "outcome": "completed",
+                    "reason": "",
+                },
+                {
+                    "created_at": "2026-12-19T08:20:00Z",
+                    "pool_key": "p1",
+                    "zone": "asia-east2-a",
+                    "template": "gcp-mid",
+                    "repo": "org/repo",
+                    "outcome": "created",
+                    "reason": "",
+                },
+            ],
+        }
+
+        expected_titles = {
+            "zh": ("ltr", "Runner 资源池", "已完成", "已建机", "运行中"),
+            "en": ("ltr", "Runner Pool", "Completed", "Created", "Running"),
+            "fr": ("ltr", "Pool de Runners", "Terminée", "Créée", "En cours"),
+            "ru": ("ltr", "Пул раннеров", "Завершена", "Создана", "Работает"),
+            "es": ("ltr", "Pool de Runners", "Completada", "Creada", "En ejecución"),
+            "ja": ("ltr", "Runner プール", "完了", "作成済", "稼働中"),
+            "ar": ("rtl", "مجموعة المشغّلات", "مكتمل", "تم الإنشاء", "يعمل"),
+        }
+        for code, (direction, title, _, _, _) in expected_titles.items():
+            login_resp = client.get(f"/admin/login?lang={code}")
+            assert login_resp.status_code == 200
+            login_html = login_resp.data.decode("utf-8")
+            assert f'lang="{code}" data-lang="{code}" dir="{direction}"' in login_html
+            assert "<select" not in login_html
+            assert 'title="' not in login_html
+            assert title in login_html
+
+        _login(client)
+        with patch("app.routes.admin.list_public_apps_metadata", return_value=[]):
+            for code, (direction, title, done_txt, created_txt, run_txt) in expected_titles.items():
+                resp = client.get(f"/admin/?lang={code}")
+                assert resp.status_code == 200
+                html = resp.data.decode("utf-8")
+                assert f'lang="{code}" data-lang="{code}" dir="{direction}"' in html
+                assert 'title="' not in html
+                assert "<select" not in html
+                assert '<dialog id="add-pool-dialog"' in html
+                assert '<dialog id="add-app-dialog"' in html
+                assert '<dialog id="confirm-dialog"' in html
+                assert 'popover="manual"' in html
+                assert title in html
+                assert done_txt in html
+                assert created_txt in html
+                assert run_txt in html
