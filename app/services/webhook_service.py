@@ -109,7 +109,9 @@ class WebhookService:
             return {"action": "ignored", "runner_name": None}
 
         if action == "completed":
-            runner_name = self._handle_completed_job(workflow_job, delivery_id=delivery_id)
+            runner_name = self._handle_completed_job(
+                workflow_job, delivery_id=delivery_id, repo_name=repo_name
+            )
             return {"action": "deleted", "runner_name": runner_name}
 
         return {"action": "ignored", "runner_name": None}
@@ -626,9 +628,11 @@ class WebhookService:
                     )
         return total_booting, total_running
 
-    def _handle_completed_job(self, workflow_job, delivery_id=None):
+    def _handle_completed_job(self, workflow_job, delivery_id=None, repo_name=None):
         """Delete the ephemeral GCE VM for a completed workflow job."""
         runner_name = workflow_job.get("runner_name")
+        template_name = match_runner_label(workflow_job.get("labels") or []) or ""
+        effective_repo = repo_name or ""
         logger.info("Job completed. Cleaning up runner: %s, delivery_id: %s", runner_name, delivery_id)
 
         if not runner_name:
@@ -665,6 +669,9 @@ class WebhookService:
                                 pool_key=pool.key,
                                 project_id=pool.project_id,
                                 zone=zone,
+                                template=template_name,
+                                repo=effective_repo,
+                                app_key=self.app_key,
                                 runner_name=runner_name,
                                 outcome="completed",
                             )
@@ -698,6 +705,16 @@ class WebhookService:
                         ignore_not_found=True,
                     )
                     if deleted:
+                        self._emit_analytics(
+                            pool_key=pool.key,
+                            project_id=pool.project_id,
+                            zone=zone,
+                            template=template_name,
+                            repo=effective_repo,
+                            app_key=self.app_key,
+                            runner_name=runner_name,
+                            outcome="completed",
+                        )
                         return runner_name
                 except Exception as e:
                     logger.error(

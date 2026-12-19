@@ -111,3 +111,47 @@ class TestAnalyticsService:
         assert summary["by_pool"][0]["created"] == 1
         assert summary["by_pool"][0]["failover"] == 1
         assert len(summary["recent"]) == 2
+
+    def test_get_summary_backfills_completed_template_and_repo_by_runner_name(self, monkeypatch):
+        monkeypatch.setenv("GOOGLE_CLOUD_PROJECT", "example-ctrl")
+        session = MagicMock()
+        session.request.return_value = _mock_resp(
+            200,
+            [
+                {
+                    "document": {
+                        "name": "doc-done",
+                        "fields": {
+                            "pool_key": {"stringValue": "p2"},
+                            "zone": {"stringValue": "asia-east2-a"},
+                            "runner_name": {"stringValue": "gcp-runner-p2-abcd1234abcd1234"},
+                            "outcome": {"stringValue": "completed"},
+                            "created_at": {"stringValue": "2026-12-19T11:54:35Z"},
+                        },
+                    }
+                },
+                {
+                    "document": {
+                        "name": "doc-create",
+                        "fields": {
+                            "pool_key": {"stringValue": "p2"},
+                            "zone": {"stringValue": "asia-east2-a"},
+                            "template": {"stringValue": "gcp-std"},
+                            "repo": {"stringValue": "org/app"},
+                            "app_key": {"stringValue": "org"},
+                            "runner_name": {"stringValue": "gcp-runner-p2-abcd1234abcd1234"},
+                            "outcome": {"stringValue": "created"},
+                            "created_at": {"stringValue": "2026-12-19T11:49:42Z"},
+                        },
+                    }
+                },
+            ],
+        )
+        with patch.object(GCloudClient, "_get_session", return_value=session):
+            summary = AnalyticsService().get_summary(limit=10)
+
+        done_event = summary["recent"][0]
+        assert done_event["outcome"] == "completed"
+        assert done_event["template"] == "gcp-std"
+        assert done_event["repo"] == "org/app"
+        assert done_event["app_key"] == "org"
