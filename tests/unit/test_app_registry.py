@@ -319,3 +319,25 @@ class TestAppRegistry:
         )
         apps = load_github_apps()
         assert apps[0].is_ready is False
+
+    def test_apps_meta_local_path_file_does_not_create_json_directory(self, monkeypatch, tmp_path):
+        from app.services.app_registry import _read_apps_meta, _write_apps_meta
+        from app.services.pool_service import PoolStore
+
+        pools_file = tmp_path / "pools.json"
+        monkeypatch.setenv("POOL_CONFIG_PATH", str(pools_file))
+        monkeypatch.delenv("POOL_CONFIG_BUCKET", raising=False)
+        store = PoolStore(bucket="", local_path=str(pools_file))
+
+        doc, gen = _read_apps_meta(store)
+        assert doc is None
+        assert gen == "0"
+        assert not pools_file.is_dir()
+
+        new_gen = _write_apps_meta(store, {"secret_version": "4", "lock_until": 0}, expected_generation="0")
+        assert new_gen != "0"
+        assert not pools_file.is_dir()
+        assert (tmp_path / "apps_meta.json").is_file()
+
+        cfg, _ = store.load_config(bypass_cache=True)
+        assert isinstance(cfg, dict)
