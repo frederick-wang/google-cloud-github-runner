@@ -282,6 +282,14 @@ To run the application locally for development or testing:
     cloudflared tunnel run --token [TOKEN]
     ```
 
+## Multi-Account Worker Pools & Admin Panel
+
+For running multiple private GitHub Apps and dispatching runners across multiple GCP projects (or Google Accounts) with weighted routing, standby spillover, an online `/admin` control panel, and opt-in Firestore analytics, see:
+
+- [Multi-Pool Architecture & Configuration Guide](docs/multi-pool-architecture.md)
+- [Worker Project Terraform Module](gcp/worker/README.md)
+- [Glossary](GLOSSARY.md) and [Architecture Decision Records](docs/adr/)
+
 ## 📄 License
 
 This project is licensed under the Apache License 2.0 - see the [LICENSE](LICENSE) file for details.
