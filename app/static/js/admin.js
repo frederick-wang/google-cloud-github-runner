@@ -41,6 +41,7 @@
 
     var PROJECT_ID_RE = /^[a-z][a-z0-9-]{4,28}[a-z0-9]$/;
     var ZONE_RE = /^[a-z]+-[a-z]+\d+-[a-f]$/;
+    var GITHUB_JOB_URL_RE = /^https:\/\/github\.com\/(?!\.{1,2}\/)[A-Za-z0-9_.-]+\/(?!\.{1,2}\/)[A-Za-z0-9_.-]+\/(?:actions\/runs\/[0-9]+(?:\/job\/[0-9]+)?|runs\/[0-9]+)$/;
 
     var initialLang = root.getAttribute("data-lang") || "en";
     if (!langMetaMap[initialLang]) initialLang = "en";
@@ -1188,6 +1189,36 @@
         return td;
     }
 
+    function sanitizeGithubJobUrl(url) {
+        if (typeof url !== "string") return "";
+        var trimmed = url.trim();
+        return GITHUB_JOB_URL_RE.test(trimmed) ? trimmed : "";
+    }
+
+    function makeRepoCell(ev) {
+        var td = document.createElement("td");
+        td.className = "mono";
+        td.setAttribute("data-label-key", "col.repo");
+        td.setAttribute("data-label", t("col.repo"));
+        var text = ev.repo || "—";
+        var safeJobUrl = sanitizeGithubJobUrl(ev.job_url);
+        if (safeJobUrl) {
+            var link = document.createElement("a");
+            link.className = "ltr-token";
+            link.href = safeJobUrl;
+            link.target = "_blank";
+            link.rel = "noopener noreferrer";
+            link.textContent = text;
+            td.appendChild(link);
+        } else {
+            var span = document.createElement("span");
+            span.className = "ltr-token";
+            span.textContent = text;
+            td.appendChild(span);
+        }
+        return td;
+    }
+
     function makeTimeCell(isoStr, labelKey, classes) {
         var td = document.createElement("td");
         if (classes) td.className = classes;
@@ -1344,7 +1375,7 @@
             if (recent.length === 0) {
                 var trR = document.createElement("tr");
                 var tdR = document.createElement("td");
-                tdR.colSpan = 7;
+                tdR.colSpan = 8;
                 tdR.className = "empty-row";
                 tdR.setAttribute("data-i18n", "empty.analytics_recent");
                 tdR.textContent = t("empty.analytics_recent");
@@ -1357,7 +1388,8 @@
                     tr.appendChild(makeCell(ev.pool_key || "—", "col.pool_short", "mono"));
                     tr.appendChild(makeCell(ev.zone || "—", "col.zone", "mono"));
                     tr.appendChild(makeCell(ev.template || "—", "col.template", "mono"));
-                    tr.appendChild(makeCell(ev.repo || "—", "col.repo", "mono"));
+                    tr.appendChild(makeRepoCell(ev));
+                    tr.appendChild(makeCell(ev.duration_text || "—", "col.duration", "num mono"));
 
                     var tdOut = document.createElement("td");
                     tdOut.setAttribute("data-label-key", "col.outcome");

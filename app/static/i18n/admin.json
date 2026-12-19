@@ -1648,6 +1648,15 @@
       "ja": "時刻",
       "ar": "الوقت"
     },
+    "col.duration": {
+      "zh": "用时",
+      "en": "DURATION",
+      "fr": "DURÉE",
+      "ru": "ДЛИТЕЛЬНОСТЬ",
+      "es": "DURACIÓN",
+      "ja": "所要時間",
+      "ar": "المدة"
+    },
     "col.outcome": {
       "zh": "结果",
       "en": "OUTCOME",
