@@ -525,3 +525,66 @@ class TestReconcileQueuedJobs:
         service._handle_queued_job.assert_called_once_with(
             "gcp-std", "owner/repo", None, delivery_id="reconcile", wait_for_operation=True
         )
+
+    @patch("app.services.webhook_service.GCloudClient")
+    @patch("app.services.webhook_service.GitHubClient")
+    def test_reconcile_does_not_starve_when_running_vms_match_in_progress_jobs(
+        self, mock_gh_client_class, mock_gc_client_class
+    ):
+        """RUNNING VMs executing in_progress jobs do not cancel out queued jobs."""
+        from collections import Counter
+
+        mock_gh_client = Mock()
+        mock_gh_client.list_runner_jobs_snapshot.return_value = {
+            "queued": [
+                {"repo": "owner/repo", "org": None, "job_id": 201, "labels": ["gcp-std"],
+                 "template": "gcp-std", "created_at": "2020-01-01T00:00:00Z"},
+                {"repo": "owner/repo", "org": None, "job_id": 202, "labels": ["dependabot"],
+                 "template": "dependabot", "created_at": "2020-01-01T00:00:00Z"},
+            ],
+            "in_progress_counts": Counter({"gcp-std": 2}),
+        }
+        mock_gh_client_class.return_value = mock_gh_client
+
+        mock_gc_client = Mock()
+        mock_gc_client.list_runner_status_counts.return_value = (Counter(), Counter({"gcp-std": 2}))
+        mock_gc_client_class.return_value = mock_gc_client
+
+        service = WebhookService()
+        service._handle_queued_job = Mock(side_effect=["gcp-runner-1", "gcp-runner-dependabot-2"])
+
+        created = service.reconcile_queued_jobs()
+
+        assert created == ["gcp-runner-1", "gcp-runner-dependabot-2"]
+        assert service._handle_queued_job.call_count == 2
+
+    @patch("app.services.webhook_service.GCloudClient")
+    @patch("app.services.webhook_service.GitHubClient")
+    def test_reconcile_skips_when_booting_vm_already_covers_queued_job(
+        self, mock_gh_client_class, mock_gc_client_class
+    ):
+        """PROVISIONING/STAGING VMs count as unmatched capacity so reconcile does not double-spawn."""
+        from collections import Counter
+
+        mock_gh_client = Mock()
+        mock_gh_client.list_runner_jobs_snapshot.return_value = {
+            "queued": [
+                {"repo": "owner/repo", "org": None, "job_id": 301, "labels": ["gcp-mid"],
+                 "template": "gcp-mid", "created_at": "2020-01-01T00:00:00Z"},
+            ],
+            "in_progress_counts": Counter({"gcp-mid": 1}),
+        }
+        mock_gh_client_class.return_value = mock_gh_client
+
+        mock_gc_client = Mock()
+        mock_gc_client.list_runner_status_counts.return_value = (
+            Counter({"gcp-mid": 1}),
+            Counter({"gcp-mid": 1}),
+        )
+        mock_gc_client_class.return_value = mock_gc_client
+
+        service = WebhookService()
+        service._handle_queued_job = Mock()
+
+        assert service.reconcile_queued_jobs() == []
+        service._handle_queued_job.assert_not_called()

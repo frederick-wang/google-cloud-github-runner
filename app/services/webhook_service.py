@@ -4,8 +4,10 @@ Service for processing webhook events.
 import logging
 import re
 import threading
+from collections import Counter
 from datetime import datetime, timedelta, timezone
 from app.clients import GitHubClient, GCloudClient
+from app.clients.github_client import match_runner_label
 
 logger = logging.getLogger(__name__)
 
@@ -70,12 +72,7 @@ class WebhookService:
 
         # https://docs.github.com/en/webhooks/webhook-events-and-payloads?actionType=queued#workflow_job
         if action == 'queued':
-            template_name = None
-            if labels:
-                for label in labels:
-                    if label.startswith('gcp-') or label.lower() == 'dependabot':
-                        template_name = label
-                        break
+            template_name = match_runner_label(labels)
             if template_name:
                 logger.info(
                     "Found matching label prefix: %s, delivery_id: %s",
@@ -183,33 +180,38 @@ class WebhookService:
             raise
 
     def reconcile_queued_jobs(self):
-        """Create runners for queued gcp-* jobs that have no runner instance.
+        """Create runners for queued managed jobs that have no unmatched runner instance.
 
-        Cloud Scheduler calls this every minute. The queue depth per template is the
-        desired count: when more jobs are queued than there are live runner instances,
-        create the difference. Jobs younger than 30 seconds are skipped so the normal
+        Cloud Scheduler calls this every minute. For each template, unmatched VM capacity
+        equals booting (PROVISIONING/STAGING) VMs plus any RUNNING VMs not accounted for
+        by in-progress jobs. Jobs younger than 30 seconds are skipped so the normal
         workflow_job webhook can finish first.
         """
         if not _reconcile_lock.acquire(blocking=False):
             logger.info("Reconcile already running; skipping this tick")
             return []
         try:
-            jobs = self.github_client.list_queued_gcp_jobs()
+            snapshot = self._get_jobs_snapshot()
+            jobs = snapshot["queued"]
+            in_progress_counts = snapshot["in_progress_counts"]
             cutoff = datetime.now(timezone.utc) - timedelta(seconds=30)
             by_template = {}
             for job in jobs:
                 created = job.get('created_at')
                 if created and datetime.fromisoformat(created.replace('Z', '+00:00')) > cutoff:
                     continue
-                template = next((label for label in job['labels'] if label.startswith('gcp-')), None)
+                template = job.get('template') or match_runner_label(job.get('labels', []))
                 if template:
                     by_template.setdefault(template, []).append(job)
             if not by_template:
                 return []
-            active = self.gcloud_client.list_runner_template_counts()
+            booting_counts, running_counts = self._get_vm_status_counts()
             created = []
             for template, template_jobs in by_template.items():
-                deficit = len(template_jobs) - active.get(template, 0)
+                unmatched_vms = booting_counts.get(template, 0) + max(
+                    0, running_counts.get(template, 0) - in_progress_counts.get(template, 0)
+                )
+                deficit = len(template_jobs) - unmatched_vms
                 for job in template_jobs[:max(0, deficit)]:
                     try:
                         name = self._handle_queued_job(
@@ -225,6 +227,26 @@ class WebhookService:
             return created
         finally:
             _reconcile_lock.release()
+
+    def _get_jobs_snapshot(self):
+        """Read queued jobs and in-progress counts, compatible with legacy unit test mocks."""
+        snapshot = self.github_client.list_runner_jobs_snapshot()
+        if isinstance(snapshot, dict) and "queued" in snapshot:
+            return {
+                "queued": snapshot["queued"],
+                "in_progress_counts": snapshot.get("in_progress_counts") or Counter(),
+            }
+        return {
+            "queued": self.github_client.list_queued_gcp_jobs(),
+            "in_progress_counts": Counter(),
+        }
+
+    def _get_vm_status_counts(self):
+        """Read (booting, running) VM counts, compatible with legacy unit test mocks."""
+        status_counts = self.gcloud_client.list_runner_status_counts()
+        if isinstance(status_counts, tuple) and len(status_counts) == 2:
+            return status_counts
+        return Counter(self.gcloud_client.list_runner_template_counts()), Counter()
 
     def _handle_completed_job(self, workflow_job, delivery_id=None):
         """Handle completed workflow job.
