@@ -5,9 +5,25 @@ import hmac
 import hashlib
 import logging
 import os
+import re
 
 
 logger = logging.getLogger(__name__)
+
+_GITHUB_ACTIONS_JOB_URL_RE = re.compile(
+    r"^https://github\.com/(?!\.{1,2}/)[A-Za-z0-9_.-]+/(?!\.{1,2}/)[A-Za-z0-9_.-]+/"
+    r"(?:actions/runs/[0-9]+(?:/job/[0-9]+)?|runs/[0-9]+)$"
+)
+
+
+def sanitize_github_job_url(value):
+    """Return a valid GitHub Actions job URL, or an empty string."""
+    if not isinstance(value, str):
+        return ""
+    url = value.strip()
+    if not _GITHUB_ACTIONS_JOB_URL_RE.fullmatch(url):
+        return ""
+    return url
 
 
 def verify_github_signature(payload_body, signature_header):

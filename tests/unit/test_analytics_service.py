@@ -1,7 +1,7 @@
 from unittest.mock import MagicMock, patch
 
 from app.clients.gcloud_client import GCloudClient
-from app.services.analytics_service import AnalyticsService
+from app.services.analytics_service import AnalyticsService, PRUNE_EVERY_N_WRITES
 
 
 def _mock_resp(code=200, data=None, text=""):
@@ -53,6 +53,7 @@ class TestAnalyticsService:
         fields = session.request.call_args.kwargs["json"]["fields"]
         assert fields["pool_key"] == {"stringValue": "p1"}
         assert fields["outcome"] == {"stringValue": "created"}
+        assert AnalyticsService._write_counter == 1
 
         # Prune deletes documents beyond max_events via ordinary REST DELETE.
         session.request.reset_mock()
@@ -67,9 +68,11 @@ class TestAnalyticsService:
             _mock_resp(200, {}),
             _mock_resp(200, {}),
         ]
+        AnalyticsService._write_counter = PRUNE_EVERY_N_WRITES
         with patch.object(GCloudClient, "_get_session", return_value=session):
-            deleted = AnalyticsService().prune_old_events(max_events=500)
+            deleted = AnalyticsService().maybe_prune(max_events=500)
         assert deleted == 2
+        assert AnalyticsService._write_counter == 0
         assert session.request.call_args_list[1].args[0] == "DELETE"
         assert session.request.call_args_list[2].args[0] == "DELETE"
 

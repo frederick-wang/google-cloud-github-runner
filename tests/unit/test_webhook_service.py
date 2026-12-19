@@ -593,13 +593,13 @@ class TestReconcileQueuedJobs:
 class TestMultiPoolWebhookLifecycle:
     """Tests for fast-path multi-pool failover, stateless completed delete, and inflight op tracking."""
 
-    def _setup_two_pools(self, tmp_path):
+    def _setup_two_pools(self, tmp_path, analytics_enabled=False):
         from app.services.pool_service import PoolStore
 
         store = PoolStore(local_path=str(tmp_path))
         store.save_config(
             {
-                "analytics_firestore_enabled": False,
+                "analytics_firestore_enabled": analytics_enabled,
                 "pools": [
                     {
                         "key": "p1",
@@ -649,21 +649,212 @@ class TestMultiPoolWebhookLifecycle:
         mock_gc_class.return_value = mock_gc
 
         service = WebhookService(pool_store=store)
+        emitted = []
+        service._emit_analytics = lambda **ev: emitted.append(ev)
         payload = {
             "action": "queued",
-            "workflow_job": {"id": 901, "labels": ["gcp-mid"]},
+            "workflow_job": {
+                "id": 901,
+                "run_id": 902,
+                "html_url": "https://github.com/org/repo/actions/runs/902/job/901",
+                "labels": ["gcp-mid"],
+            },
             "repository": {"html_url": "https://github.com/org/repo", "full_name": "org/repo"},
         }
         result = service.handle_workflow_job(payload, delivery_id="failover-1")
 
         assert result == {"action": "created", "runner_name": "gcp-runner-p2-2222222222222222"}
+        assert len(emitted) == 2
+        assert emitted[0]["outcome"] == "created"
+        assert emitted[1]["outcome"] == "failover"
+        assert emitted[0]["runner_name"] == "gcp-runner-p2-2222222222222222"
+        assert emitted[1]["runner_name"] == "gcp-runner-p1-1111111111111111"
+        assert emitted[0]["job_id"] == 901
+        assert emitted[0]["run_id"] == 902
+        assert emitted[0]["job_url"] == "https://github.com/org/repo/actions/runs/902/job/901"
+        assert emitted[1]["job_id"] == 901
+        assert emitted[1]["run_id"] == 902
+        assert emitted[1]["job_url"] == "https://github.com/org/repo/actions/runs/902/job/901"
         # Failed attempt on p1 cleaned up its JIT runner registration.
         mock_gh.delete_runner.assert_called_once_with(11, delivery_id="failover-1", repo_name="org/repo")
         # Pending store recorded inflight op WITHOUT storing plaintext JIT config.
         pending, _ = store.load_pending()
         assert len(pending["inflight_ops"]) == 1
         assert pending["inflight_ops"][0]["op_name"] == "op-p2-ok"
+        assert pending["inflight_ops"][0]["run_id"] == 902
+        assert pending["inflight_ops"][0]["job_url"] == "https://github.com/org/repo/actions/runs/902/job/901"
         assert "jit" not in str(pending["inflight_ops"][0]).lower()
+
+    @patch("app.services.webhook_service.AnalyticsService")
+    @patch("app.services.webhook_service.GCloudClient")
+    @patch("app.services.webhook_service.GitHubClient")
+    def test_analytics_failure_does_not_delete_created_runner(
+        self, mock_gh_class, mock_gc_class, mock_analytics_class, tmp_path
+    ):
+        from app.clients.gcloud_client import TemplateRef
+
+        store = self._setup_two_pools(tmp_path, analytics_enabled=True)
+        mock_gh = Mock()
+        mock_gh.generate_jit_config.return_value = ("jit-1", 11)
+        mock_gh_class.return_value = mock_gh
+        mock_gc = Mock()
+        mock_gc.find_template.return_value = TemplateRef("gcp-mid-20260101000001", "https://example/tpl")
+        mock_gc.new_instance_name.return_value = "gcp-runner-p1-3333333333333333"
+        mock_gc.create_runner_instance.return_value = "gcp-runner-p1-3333333333333333"
+        mock_gc.last_operation_name = ""
+        mock_gc_class.return_value = mock_gc
+        mock_analytics_class.side_effect = RuntimeError("firestore down")
+
+        service = WebhookService(pool_store=store)
+        payload = {
+            "action": "queued",
+            "workflow_job": {"id": 911, "labels": ["gcp-mid"]},
+            "repository": {"html_url": "https://github.com/org/repo", "full_name": "org/repo"},
+        }
+        result = service.handle_workflow_job(payload, delivery_id="analytics-down")
+
+        assert result == {"action": "created", "runner_name": "gcp-runner-p1-3333333333333333"}
+        mock_gh.delete_runner.assert_not_called()
+        mock_gc.create_runner_instance.assert_called_once()
+
+    @patch("app.services.webhook_service.GCloudClient")
+    @patch("app.services.webhook_service.GitHubClient")
+    def test_analytics_toggle_read_failure_is_non_fatal(self, _mock_gh_class, _mock_gc_class):
+        store = Mock()
+        store.is_persistent = True
+        store.is_analytics_enabled.side_effect = RuntimeError("toggle read failed")
+        service = WebhookService(pool_store=store)
+
+        assert service._emit_analytics(pool_key="p1", outcome="created") is None
+
+    @patch("app.services.webhook_service.GCloudClient")
+    @patch("app.services.webhook_service.GitHubClient")
+    def test_paused_pool_queued_retry_persists_job_identity(self, _mock_gh_class, _mock_gc_class, tmp_path):
+        from app.services.pool_service import PoolStore
+
+        store = PoolStore(local_path=str(tmp_path))
+        store.save_config(
+            {
+                "analytics_firestore_enabled": False,
+                "pools": [
+                    {
+                        "key": "p1",
+                        "project_id": "example-proj-1",
+                        "zones": ["asia-east2-a"],
+                        "weight": 50,
+                        "enabled": False,
+                    }
+                ],
+            }
+        )
+        service = WebhookService(pool_store=store)
+        payload = {
+            "action": "queued",
+            "workflow_job": {
+                "id": 921,
+                "run_id": 922,
+                "html_url": "https://github.com/org/repo/actions/runs/922/job/921",
+                "labels": ["gcp-mid"],
+            },
+            "repository": {"html_url": "https://github.com/org/repo", "full_name": "org/repo"},
+        }
+
+        result = service.handle_workflow_job(payload, delivery_id="paused-1")
+
+        assert result == {"action": "queued", "runner_name": None}
+        pending, _ = store.load_pending()
+        retry = pending["queued_retries"][0]
+        assert retry["job_id"] == 921
+        assert retry["run_id"] == 922
+        assert retry["job_url"] == "https://github.com/org/repo/actions/runs/922/job/921"
+
+    @patch("app.services.webhook_service.AnalyticsService")
+    @patch("app.services.webhook_service.GCloudClient")
+    @patch("app.services.webhook_service.GitHubClient")
+    def test_failover_selected_before_deferred_analytics_emit(
+        self, mock_gh_class, mock_gc_class, mock_analytics_class, tmp_path
+    ):
+        from app.clients.gcloud_client import GCEApiError, TemplateRef
+
+        store = self._setup_two_pools(tmp_path, analytics_enabled=True)
+        mock_gh = Mock()
+        mock_gh.generate_jit_config.return_value = ("jit-1", 11)
+        mock_gh_class.return_value = mock_gh
+        mock_gc = Mock()
+        mock_gc.find_template.return_value = TemplateRef("gcp-mid-20260101000001", "https://example/tpl")
+        mock_gc.new_instance_name.side_effect = [
+            "gcp-runner-p1-4444444444444444",
+            "gcp-runner-p2-5555555555555555",
+        ]
+        mock_gc.create_runner_instance.side_effect = [
+            GCEApiError(403, "QUOTA_EXCEEDED", "quota"),
+            "gcp-runner-p2-5555555555555555",
+        ]
+        mock_gc.last_operation_name = ""
+        mock_gc_class.return_value = mock_gc
+        mock_analytics = Mock()
+        emit_create_counts = []
+
+        def _record_event(event, timeout=None):
+            emit_create_counts.append((event["outcome"], mock_gc.create_runner_instance.call_count))
+
+        mock_analytics.record_event.side_effect = _record_event
+        mock_analytics_class.return_value = mock_analytics
+        service = WebhookService(pool_store=store)
+        payload = {
+            "action": "queued",
+            "workflow_job": {
+                "id": 931,
+                "run_id": 932,
+                "html_url": "https://github.com/org/repo/actions/runs/932/job/931",
+                "labels": ["gcp-mid"],
+            },
+            "repository": {"html_url": "https://github.com/org/repo", "full_name": "org/repo"},
+        }
+
+        result = service.handle_workflow_job(payload, delivery_id="deferred-1")
+
+        assert result == {"action": "created", "runner_name": "gcp-runner-p2-5555555555555555"}
+        assert emit_create_counts == [("created", 2), ("failover", 2)]
+        assert 0 < mock_analytics.record_event.call_args_list[0].kwargs["timeout"] <= 1.5
+
+    @patch("app.services.webhook_service.GCloudClient")
+    @patch("app.services.webhook_service.GitHubClient")
+    def test_deferred_failover_emitted_when_later_jit_request_raises(
+        self, mock_gh_class, mock_gc_class, tmp_path
+    ):
+        from app.clients.gcloud_client import GCEApiError, TemplateRef
+
+        store = self._setup_two_pools(tmp_path, analytics_enabled=True)
+        mock_gh = Mock()
+        mock_gh.generate_jit_config.side_effect = [("jit-1", 11), RuntimeError("jit down")]
+        mock_gh_class.return_value = mock_gh
+        mock_gc = Mock()
+        mock_gc.find_template.return_value = TemplateRef("gcp-mid-20260101000001", "https://example/tpl")
+        mock_gc.new_instance_name.side_effect = [
+            "gcp-runner-p1-6666666666666666",
+            "gcp-runner-p2-7777777777777777",
+        ]
+        mock_gc.create_runner_instance.side_effect = GCEApiError(403, "QUOTA_EXCEEDED", "quota")
+        mock_gc.last_operation_name = ""
+        mock_gc_class.return_value = mock_gc
+        service = WebhookService(pool_store=store)
+        emitted = []
+        service._emit_analytics = lambda **ev: emitted.append(ev)
+        payload = {
+            "action": "queued",
+            "workflow_job": {"id": 941, "run_id": 942, "labels": ["gcp-mid"]},
+            "repository": {"html_url": "https://github.com/org/repo", "full_name": "org/repo"},
+        }
+
+        with pytest.raises(RuntimeError, match="jit down"):
+            service.handle_workflow_job(payload, delivery_id="jit-error")
+
+        assert len(emitted) == 1
+        assert emitted[0]["outcome"] == "failover"
+        assert emitted[0]["runner_name"] == "gcp-runner-p1-6666666666666666"
+        assert emitted[0]["job_id"] == 941
+        assert emitted[0]["run_id"] == 942
 
     @patch("app.services.webhook_service.GCloudClient")
     @patch("app.services.webhook_service.GitHubClient")
@@ -732,6 +923,8 @@ class TestMultiPoolWebhookLifecycle:
                         "org": None,
                         "app_key": "default",
                         "job_id": 702,
+                        "run_id": 802,
+                        "job_url": "https://github.com/org/repo/actions/runs/802/job/702",
                         "created_at": now,
                     },
                 ],
@@ -760,13 +953,28 @@ class TestMultiPoolWebhookLifecycle:
 
         service = WebhookService(pool_store=store)
         service._handle_queued_job = Mock(return_value="gcp-runner-p2-cccccccccccccccc")
+        emitted = []
+        service._emit_analytics = lambda **ev: emitted.append(ev)
 
         created = service.reconcile_queued_jobs()
 
         # op-still-running stayed in pending without deleting runner 51 or double-spawning!
         # op-async-failed deleted runner 52 and retried job 702.
         assert created == ["gcp-runner-p2-cccccccccccccccc"]
+        assert len(emitted) == 1
+        assert emitted[0]["outcome"] == "failover"
+        assert emitted[0]["runner_name"] == "gcp-runner-p1-bbbbbbbbbbbbbbbb"
+        assert emitted[0]["pool_key"] == "p1"
+        assert emitted[0]["job_id"] == 702
+        assert emitted[0]["run_id"] == 802
+        assert emitted[0]["job_url"] == "https://github.com/org/repo/actions/runs/802/job/702"
+        assert emitted[0]["reason"] == "ZONE_RESOURCE_POOL_EXHAUSTED"
         mock_gh.delete_runner.assert_called_once_with(52, delivery_id="reconcile-op", repo_name="org/repo")
+        assert service._handle_queued_job.call_args.kwargs["run_id"] == 802
+        assert (
+            service._handle_queued_job.call_args.kwargs["job_url"]
+            == "https://github.com/org/repo/actions/runs/802/job/702"
+        )
         pending_after, _ = store.load_pending()
         assert [op["op_name"] for op in pending_after["inflight_ops"]] == ["op-still-running"]
         assert pending_after["queued_retries"] == []
@@ -834,6 +1042,8 @@ class TestMultiPoolWebhookLifecycle:
             "queued": [
                 {
                     "job_id": 888,
+                    "run_id": 889,
+                    "job_url": "https://github.com/good-org/repo/actions/runs/889/job/888",
                     "repo": "good-org/repo",
                     "org": None,
                     "labels": ["gcp-mid"],
@@ -860,6 +1070,12 @@ class TestMultiPoolWebhookLifecycle:
         assert created == ["gcp-runner-p1-1111222233334444"]
         assert service._handle_queued_job.call_count == 1
         assert service._handle_queued_job.call_args.kwargs["app_key"] == "healthy"
+        assert service._handle_queued_job.call_args.kwargs["job_id"] == 888
+        assert service._handle_queued_job.call_args.kwargs["run_id"] == 889
+        assert (
+            service._handle_queued_job.call_args.kwargs["job_url"]
+            == "https://github.com/good-org/repo/actions/runs/889/job/888"
+        )
         pending_after, _ = store.load_pending()
         assert pending_after["queued_retries"] == []
 
@@ -896,6 +1112,11 @@ class TestMultiPoolWebhookLifecycle:
             "action": "completed",
             "workflow_job": {
                 "runner_name": "gcp-runner-p2-1122334455667788",
+                "id": 501,
+                "run_id": 601,
+                "html_url": "https://github.com/example-org/example-repo/actions/runs/601/job/501",
+                "started_at": "2026-12-19T11:50:00Z",
+                "completed_at": "2026-12-19T11:54:00Z",
                 "labels": ["self-hosted", "gcp-std"],
             },
             "repository": {"full_name": "example-org/example-repo"},
@@ -909,3 +1130,101 @@ class TestMultiPoolWebhookLifecycle:
         assert emitted[0]["repo"] == "example-org/example-repo"
         assert emitted[0]["app_key"] == "org"
         assert emitted[0]["pool_key"] == "p2"
+        assert emitted[0]["job_id"] == 501
+        assert emitted[0]["run_id"] == 601
+        assert emitted[0]["job_url"] == (
+            "https://github.com/example-org/example-repo/actions/runs/601/job/501"
+        )
+        assert emitted[0]["job_started_at"] == "2026-12-19T11:50:00Z"
+        assert emitted[0]["job_completed_at"] == "2026-12-19T11:54:00Z"
+
+    @patch("app.services.webhook_service.GCloudClient")
+    @patch("app.services.webhook_service.GitHubClient")
+    def test_completed_does_not_emit_when_a_zone_delete_errors(self, _mock_gh_class, mock_gc_class, tmp_path):
+        from app.services.pool_service import PoolStore
+
+        store = PoolStore(local_path=str(tmp_path))
+        store.save_config(
+            {
+                "analytics_firestore_enabled": True,
+                "pools": [
+                    {
+                        "key": "p2",
+                        "project_id": "example-p2",
+                        "zones": ["asia-east2-a", "asia-east2-b"],
+                        "weight": 50,
+                        "enabled": True,
+                    }
+                ],
+            }
+        )
+        mock_gc_class.return_value.delete_runner_instance.side_effect = [RuntimeError("GCE 503"), False]
+        service = WebhookService(pool_store=store)
+        emitted = []
+        service._emit_analytics = lambda **ev: emitted.append(ev)
+        payload = {
+            "action": "completed",
+            "workflow_job": {
+                "runner_name": "gcp-runner-p2-1122334455667788",
+                "labels": ["gcp-std"],
+            },
+            "repository": {"full_name": "example-org/example-repo"},
+        }
+
+        res = service.handle_workflow_job(payload, delivery_id="deliv-zone-error")
+
+        assert res == {"action": "deleted", "runner_name": "gcp-runner-p2-1122334455667788"}
+        assert emitted == []
+
+    @patch("app.services.webhook_service.GCloudClient")
+    @patch("app.services.webhook_service.GitHubClient")
+    def test_completed_job_already_absent_emits_completed_with_sanitized_identity(
+        self, _mock_gh_class, mock_gc_class, tmp_path
+    ):
+        from app.services.pool_service import PoolStore
+
+        store = PoolStore(local_path=str(tmp_path))
+        store.save_config(
+            {
+                "analytics_firestore_enabled": True,
+                "pools": [
+                    {
+                        "key": "p2",
+                        "project_id": "example-p2",
+                        "zones": ["asia-east2-a"],
+                        "weight": 50,
+                        "enabled": True,
+                    }
+                ],
+            }
+        )
+        mock_gc_class.return_value.delete_runner_instance.return_value = False
+        service = WebhookService(pool_store=store)
+        service.app_key = "org"
+        emitted = []
+        service._emit_analytics = lambda **ev: emitted.append(ev)
+        payload = {
+            "action": "completed",
+            "workflow_job": {
+                "runner_name": "gcp-runner-p2-1122334455667788",
+                "id": 502,
+                "run_id": 602,
+                "html_url": "javascript:alert(1)",
+                "labels": ["gcp-std"],
+                "started_at": "2026-12-19T11:50:00Z",
+                "completed_at": "2026-12-19T11:54:00Z",
+            },
+            "repository": {"full_name": "example-org/example-repo"},
+        }
+
+        res = service.handle_workflow_job(payload, delivery_id="deliv-gone")
+
+        assert res == {"action": "deleted", "runner_name": "gcp-runner-p2-1122334455667788"}
+        assert len(emitted) == 1
+        assert emitted[0]["outcome"] == "completed"
+        assert emitted[0]["zone"] == ""
+        assert emitted[0]["job_id"] == 502
+        assert emitted[0]["run_id"] == 602
+        assert emitted[0]["job_url"] == ""
+        assert emitted[0]["job_started_at"] == "2026-12-19T11:50:00Z"
+        assert emitted[0]["job_completed_at"] == "2026-12-19T11:54:00Z"
