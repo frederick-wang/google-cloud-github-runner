@@ -52,6 +52,7 @@ from app.services.pool_service import (
     parse_runner_pool_key,
 )
 from app.services.webhook_service import WebhookService
+from app.utils.security import sanitize_github_job_url
 
 logger = logging.getLogger(__name__)
 
@@ -589,6 +590,7 @@ def dashboard():
         firestore_setup_cmd=firestore_setup_cmd,
         github_apps=github_apps,
         can_manage_apps=can_manage_github_apps(),
+        sanitize_job_url=sanitize_github_job_url,
         **_i18n_context(lang),
         **state,
     )

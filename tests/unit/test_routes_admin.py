@@ -614,8 +614,10 @@ class TestAdminPoolAndInstanceOperations:
                     "zone": "asia-east2-a",
                     "template": "gcp-mid",
                     "repo": "org/repo",
+                    "duration_text": "04:35",
                     "outcome": "completed",
                     "reason": "",
+                    "job_url": "https://github.com/org/repo/actions/runs/201/job/101",
                 },
                 {
                     "created_at": "2026-12-19T08:20:00Z",
@@ -694,3 +696,92 @@ class TestAdminPoolAndInstanceOperations:
             )
             assert flash_resp.status_code == 200
             assert "未找到池 &#39;nonexistent&#39;" in flash_resp.data.decode("utf-8")
+
+    @patch("app.routes.admin.AnalyticsService")
+    @patch("app.routes.admin.GCloudClient")
+    def test_analytics_recent_renders_duration_and_safe_job_link(
+        self, mock_gc_cls, mock_analytics_cls, client, monkeypatch, tmp_path
+    ):
+        monkeypatch.setenv("ADMIN_PASSWORD", "strong-admin-password-123")
+        monkeypatch.setenv("POOL_CONFIG_PATH", str(tmp_path))
+        monkeypatch.setenv("GOOGLE_CLOUD_PROJECT", "example-ctrl")
+        store = PoolStore(local_path=str(tmp_path))
+        store.save_config(
+            {
+                "analytics_firestore_enabled": True,
+                "pools": [
+                    {
+                        "key": "p1",
+                        "project_id": "example-p1",
+                        "zones": ["asia-east2-a"],
+                        "weight": 50,
+                        "enabled": True,
+                    }
+                ],
+            }
+        )
+        mock_gc_cls.return_value.get_project_quotas.return_value = {}
+        mock_gc_cls.return_value.list_runner_instances.return_value = []
+        mock_analytics_cls.return_value.get_summary.return_value = {
+            "by_pool": [],
+            "recent": [
+                {
+                    "created_at": "2026-12-19T11:50:00Z",
+                    "pool_key": "p1",
+                    "zone": "asia-east2-a",
+                    "template": "gcp-std",
+                    "repo": "org/repo",
+                    "duration_text": "04:35",
+                    "outcome": "completed",
+                    "reason": "",
+                    "job_url": "https://github.com/org/repo/actions/runs/201/job/101",
+                },
+                {
+                    "created_at": "2026-12-19T11:40:00Z",
+                    "pool_key": "p1",
+                    "zone": "asia-east2-a",
+                    "template": "gcp-std",
+                    "repo": "org/bad",
+                    "duration_text": "",
+                    "outcome": "created",
+                    "reason": "",
+                    "job_url": "javascript:alert(1)",
+                },
+                {
+                    "created_at": "2026-12-19T11:35:00Z",
+                    "pool_key": "p1",
+                    "zone": "asia-east2-a",
+                    "template": "gcp-std",
+                    "repo": "",
+                    "duration_text": "",
+                    "outcome": "created",
+                    "reason": "",
+                    "job_url": "",
+                },
+            ],
+        }
+        _login(client)
+
+        page = client.get("/admin/?lang=en")
+
+        assert page.status_code == 200
+        html = page.data.decode("utf-8")
+        assert ">DURATION<" in html
+        assert ">04:35<" in html
+        assert html.index('data-i18n="col.repo"') < html.index('data-i18n="col.duration"')
+        assert html.index('data-i18n="col.duration"') < html.index('data-i18n="col.outcome"')
+        assert (
+            '<td class="num mono" data-label-key="col.duration" data-label="DURATION">'
+            '<span class="ltr-token">—</span></td>'
+        ) in html
+        assert (
+            '<a class="ltr-token" href="https://github.com/org/repo/actions/runs/201/job/101" '
+            'target="_blank" rel="noopener noreferrer">org/repo</a>'
+        ) in html
+        assert "javascript:alert(1)" not in html
+        assert '<span class="ltr-token">org/bad</span>' in html
+        assert re.search(
+            r'data-label-key="col\.repo"[^>]*>\s*<span class="ltr-token">—</span>',
+            html,
+            re.S,
+        )

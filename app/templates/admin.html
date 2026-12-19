@@ -476,6 +476,7 @@
                             <th data-i18n="col.zone">{{ t('col.zone') }}</th>
                             <th data-i18n="col.template">{{ t('col.template') }}</th>
                             <th data-i18n="col.repo">{{ t('col.repo') }}</th>
+                            <th class="num" data-i18n="col.duration">{{ t('col.duration') }}</th>
                             <th data-i18n="col.outcome">{{ t('col.outcome') }}</th>
                             <th data-i18n="col.reason">{{ t('col.reason') }}</th>
                         </tr>
@@ -492,7 +493,11 @@
                             <td class="mono" data-label-key="col.pool_short" data-label="{{ t('col.pool_short') }}"><span class="ltr-token">{{ ev.pool_key or '—' }}</span></td>
                             <td class="mono" data-label-key="col.zone" data-label="{{ t('col.zone') }}"><span class="ltr-token">{{ ev.zone or '—' }}</span></td>
                             <td class="mono" data-label-key="col.template" data-label="{{ t('col.template') }}"><span class="ltr-token">{{ ev.template or '—' }}</span></td>
-                            <td class="mono" data-label-key="col.repo" data-label="{{ t('col.repo') }}"><span class="ltr-token">{{ ev.repo or '—' }}</span></td>
+                            <td class="mono" data-label-key="col.repo" data-label="{{ t('col.repo') }}">
+                                {% set safe_job_url = sanitize_job_url(ev.job_url) %}
+                                {% if safe_job_url %}<a class="ltr-token" href="{{ safe_job_url }}" target="_blank" rel="noopener noreferrer">{{ ev.repo or '—' }}</a>{% else %}<span class="ltr-token">{{ ev.repo or '—' }}</span>{% endif %}
+                            </td>
+                            <td class="num mono" data-label-key="col.duration" data-label="{{ t('col.duration') }}"><span class="ltr-token">{{ ev.duration_text or '—' }}</span></td>
                             <td data-label-key="col.outcome" data-label="{{ t('col.outcome') }}">
                                 <span class="pill {{ outcome_classes.get(out_key, '') }}"
                                     {% if out_known %}data-i18n="outcome.{{ out_key }}"{% endif %}>{{ t('outcome.' + out_key) if out_known else (ev.outcome or '—') }}</span>
@@ -502,7 +507,7 @@
                         {% endfor %}
                         {% else %}
                         <tr>
-                            <td colspan="7" class="empty-row" data-i18n="empty.analytics_recent">{{ t('empty.analytics_recent') }}</td>
+                            <td colspan="8" class="empty-row" data-i18n="empty.analytics_recent">{{ t('empty.analytics_recent') }}</td>
                         </tr>
                         {% endif %}
                     </tbody>
