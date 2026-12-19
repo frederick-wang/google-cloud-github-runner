@@ -2,12 +2,12 @@
 <html lang="{{ lang }}" data-lang="{{ lang }}" dir="{{ lang_dir }}">
 
 {% macro help_mark(tip_key) -%}
-<span class="help-mark" role="button" tabindex="0" aria-label="Help"
+<span class="help-mark" role="button" tabindex="0" aria-label="{{ t('aria.help') }}" data-aria-label="aria.help"
     data-tip="{{ tip_key }}"><svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="8" cy="8" r="6.25"/><path d="M6.2 6.3a1.9 1.9 0 0 1 3.6.6c0 1.2-1.8 1.4-1.8 2.5"/><circle cx="8" cy="11.7" r="0.6" fill="currentColor" stroke="none"/></svg></span>
 {%- endmacro %}
 
 {% set outcome_classes = {'created': 'state-standby', 'completed': 'state-active', 'failover': 'state-cooldown', 'failed': 'state-error'} %}
-{% set vm_status_classes = {'running': 'state-active', 'provisioning': 'state-standby', 'staging': 'state-standby', 'stopping': 'state-paused', 'terminated': 'state-paused'} %}
+{% set vm_status_classes = {'running': 'state-active', 'provisioning': 'state-standby', 'staging': 'state-standby', 'stopping': 'state-paused', 'terminated': 'state-paused', 'stopped': 'state-paused', 'suspending': 'state-paused', 'suspended': 'state-paused', 'repairing': 'state-cooldown'} %}
 
 <head>
     <meta charset="UTF-8">
@@ -53,7 +53,8 @@
                         <span class="live-dot" aria-hidden="true"></span>
                         <span id="auto-refresh-label" data-i18n="nav.auto_10s">{{ t('nav.auto_10s') }}</span>
                     </button>
-                    <button type="button" id="manual-refresh-btn" class="btn-ghost btn-icon" aria-label="Refresh"
+                    <button type="button" id="manual-refresh-btn" class="btn-ghost btn-icon"
+                        aria-label="{{ t('aria.refresh') }}" data-aria-label="aria.refresh"
                         data-tip="tip.manual_refresh">
                         <svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M13.5 8a5.5 5.5 0 1 1-1.4-3.7"/><path d="M13.5 2.5v2.7h-2.7"/></svg>
                     </button>
@@ -229,6 +230,7 @@
                                 </td>
                                 <td class="actions" data-label-key="col.actions" data-label="{{ t('col.actions') }}">
                                     <button type="submit" formaction="{{ url_for('admin.check_pool', key=row.pool.key) }}"
+                                        formnovalidate
                                         class="btn-link"
                                         data-i18n="btn.check"
                                         data-tip="tip.pool_check"
@@ -236,6 +238,7 @@
                                     {% if is_persistent %}
                                     {% set needs_resume = row.pool.archived or not row.pool.enabled %}
                                     <button type="submit" formaction="{{ url_for('admin.toggle_pool', key=row.pool.key) }}"
+                                        formnovalidate
                                         class="btn-link"
                                         data-pool-toggle="{{ row.pool.key }}"
                                         data-i18n="{{ 'btn.resume' if needs_resume else 'btn.pause' }}"
@@ -243,6 +246,7 @@
                                         data-vars='{{ {"key": row.pool.key} | tojson }}'>{{ t('btn.resume' if needs_resume else 'btn.pause') }}</button>
                                     {% set archiving = row.vm_count > 0 %}
                                     <button type="submit" formaction="{{ url_for('admin.remove_pool', key=row.pool.key) }}"
+                                        formnovalidate
                                         class="btn-link btn-danger-link"
                                         data-pool-remove="{{ row.pool.key }}"
                                         data-confirm="{{ 'confirm.archive_pool' if archiving else 'confirm.remove_pool' }}"
@@ -390,7 +394,7 @@
                             <td class="mono" data-label-key="col.repo" data-label="{{ t('col.repo') }}"><span class="ltr-token">{{ vm.labels.get('gha-owner', '') }}{{ '/' if vm.labels.get('gha-owner') else '' }}{{ vm.labels.get('gha-repo', '—') }}</span></td>
                             <td class="mono" data-label-key="col.app_short" data-label="{{ t('col.app_short') }}"><span class="ltr-token">{{ vm.labels.get('gha-app', 'default') }}</span></td>
                             <td data-label-key="col.status" data-label="{{ t('col.status') }}">
-                                <span class="pill {{ vm_status_classes.get(st_low, 'state-active') }}"
+                                <span class="pill{% if st_known %} {{ vm_status_classes[st_low] }}{% endif %}"
                                     {% if st_known %}data-i18n="vm.status.{{ st_low }}"{% endif %}>{{ t('vm.status.' + st_low) if st_known else vm.status }}</span>
                             </td>
                             <td class="num mono" data-label-key="col.age" data-label="{{ t('col.age') }}"><span class="ltr-token">{{ vm.age }}</span></td>
@@ -513,7 +517,7 @@
                 </div>
                 <div class="dialog-header-right">
                     <span class="mono sa-chip ltr-token" id="cp-sa-chip">{{ control_plane_sa }}</span>
-                    <button type="button" class="btn-ghost btn-icon ui-dialog-close" data-dialog-close aria-label="Close"
+                    <button type="button" class="btn-ghost btn-icon ui-dialog-close" data-dialog-close aria-label="{{ t('aria.close') }}" data-aria-label="aria.close"
                         data-tip="tip.close_dialog">
                         <svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 4l8 8M12 4l-8 8"/></svg>
                     </button>
@@ -617,7 +621,7 @@
                     <h3 id="add-app-dialog-title" data-i18n="dialog.add_app_title">{{ t('dialog.add_app_title') }}</h3>
                     {{ help_mark('help.app_manifest') }}
                 </div>
-                <button type="button" class="btn-ghost btn-icon ui-dialog-close" data-dialog-close aria-label="Close"
+                <button type="button" class="btn-ghost btn-icon ui-dialog-close" data-dialog-close aria-label="{{ t('aria.close') }}" data-aria-label="aria.close"
                     data-tip="tip.close_dialog">
                     <svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 4l8 8M12 4l-8 8"/></svg>
                 </button>
@@ -692,7 +696,7 @@
         <div class="ui-dialog-surface">
             <div class="ui-dialog-header">
                 <h3 id="confirm-dialog-title" data-i18n="dialog.confirm_title">{{ t('dialog.confirm_title') }}</h3>
-                <button type="button" class="btn-ghost btn-icon ui-dialog-close" data-dialog-close aria-label="Close"
+                <button type="button" class="btn-ghost btn-icon ui-dialog-close" data-dialog-close aria-label="{{ t('aria.close') }}" data-aria-label="aria.close"
                     data-tip="tip.close_dialog">
                     <svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 4l8 8M12 4l-8 8"/></svg>
                 </button>

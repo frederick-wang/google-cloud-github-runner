@@ -132,13 +132,22 @@ def _parse_apps_json(raw):
     return apps
 
 
+def _local_apps_meta_file(store):
+    base_dir = (
+        os.path.dirname(store.local_path) or "."
+        if store.local_path.endswith(".json")
+        else store.local_path
+    )
+    os.makedirs(base_dir, exist_ok=True)
+    return os.path.join(base_dir, APPS_META_OBJECT)
+
+
 def _read_apps_meta(store):
     if not store.is_persistent:
         return None, "0"
     if store.bucket:
         return store._gcs_read_json(APPS_META_OBJECT)
-    os.makedirs(store.local_path, exist_ok=True)
-    return store._local_read_json(os.path.join(store.local_path, APPS_META_OBJECT))
+    return store._local_read_json(_local_apps_meta_file(store))
 
 
 def _write_apps_meta(store, doc, expected_generation):
@@ -146,9 +155,8 @@ def _write_apps_meta(store, doc, expected_generation):
         return "0"
     if store.bucket:
         return store._gcs_write_json(APPS_META_OBJECT, doc, expected_generation=expected_generation)
-    os.makedirs(store.local_path, exist_ok=True)
     return store._local_write_json(
-        os.path.join(store.local_path, APPS_META_OBJECT),
+        _local_apps_meta_file(store),
         doc,
         expected_generation=expected_generation,
     )

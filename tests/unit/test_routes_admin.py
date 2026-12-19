@@ -642,25 +642,52 @@ class TestAdminPoolAndInstanceOperations:
             login_resp = client.get(f"/admin/login?lang={code}")
             assert login_resp.status_code == 200
             login_html = login_resp.data.decode("utf-8")
-            assert f'lang="{code}" data-lang="{code}" dir="{direction}"' in login_html
-            assert "<select" not in login_html
-            assert 'title="' not in login_html
-            assert title in login_html
+            login_rendered = re.sub(
+                r'<script id="i18n-catalog"[^>]*>.*?</script>', "", login_html, flags=re.S
+            )
+            assert f'lang="{code}" data-lang="{code}" dir="{direction}"' in login_rendered
+            assert "<select" not in login_rendered
+            assert 'title="' not in login_rendered
+            assert "ltr-input" in login_rendered
+            assert f">{title}<" in login_rendered
+            cat_match = re.search(r'<script id="i18n-catalog"[^>]*>(.*?)</script>', login_html, re.S)
+            assert cat_match is not None
+            assert '"login.sign_in"' in cat_match.group(1)
+            assert '"pool.add_title"' not in cat_match.group(1)
 
-        _login(client)
+        csrf, _ = _login(client)
         with patch("app.routes.admin.list_public_apps_metadata", return_value=[]):
             for code, (direction, title, done_txt, created_txt, run_txt) in expected_titles.items():
                 resp = client.get(f"/admin/?lang={code}")
                 assert resp.status_code == 200
                 html = resp.data.decode("utf-8")
-                assert f'lang="{code}" data-lang="{code}" dir="{direction}"' in html
-                assert 'title="' not in html
-                assert "<select" not in html
-                assert '<dialog id="add-pool-dialog"' in html
-                assert '<dialog id="add-app-dialog"' in html
-                assert '<dialog id="confirm-dialog"' in html
-                assert 'popover="manual"' in html
-                assert title in html
-                assert done_txt in html
-                assert created_txt in html
-                assert run_txt in html
+                rendered = re.sub(
+                    r'<script id="i18n-catalog"[^>]*>.*?</script>', "", html, flags=re.S
+                )
+                assert f'lang="{code}" data-lang="{code}" dir="{direction}"' in rendered
+                assert 'title="' not in rendered
+                assert "<select" not in rendered
+                assert '<dialog id="add-pool-dialog"' in rendered
+                assert '<dialog id="add-app-dialog"' in rendered
+                assert '<dialog id="confirm-dialog"' in rendered
+                assert 'popover="manual"' in rendered
+                assert f">{title}<" in rendered
+                if code == "zh":
+                    assert 'aria-label="帮助说明"' in rendered
+                    assert 'aria-label="刷新"' in rendered
+                    assert 'aria-label="关闭"' in rendered
+                inst_match = re.search(r'id="instances-tbody"[^>]*>(.*?)</tbody>', rendered, re.S)
+                assert inst_match and f">{run_txt}<" in inst_match.group(1)
+                recent_match = re.search(r'id="analytics-recent-tbody"[^>]*>(.*?)</tbody>', rendered, re.S)
+                assert recent_match and f">{done_txt}<" in recent_match.group(1)
+                assert f">{created_txt}<" in recent_match.group(1)
+
+            # Verify server flash messages localize when admin_lang cookie is set.
+            client.set_cookie("admin_lang", "zh")
+            flash_resp = client.post(
+                "/admin/pools/nonexistent/toggle",
+                data={"csrf_token": csrf},
+                follow_redirects=True,
+            )
+            assert flash_resp.status_code == 200
+            assert "未找到池 &#39;nonexistent&#39;" in flash_resp.data.decode("utf-8")

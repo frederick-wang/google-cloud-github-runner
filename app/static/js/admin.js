@@ -33,6 +33,10 @@
         staging: "state-standby",
         stopping: "state-paused",
         terminated: "state-paused",
+        stopped: "state-paused",
+        suspending: "state-paused",
+        suspended: "state-paused",
+        repairing: "state-cooldown",
     };
 
     var PROJECT_ID_RE = /^[a-z][a-z0-9-]{4,28}[a-z0-9]$/;
@@ -51,7 +55,16 @@
         tipTimer: null,
         tipLastHideMs: 0,
         suppressFocusTipUntil: 0,
+        lastPreflightData: null,
     };
+
+    function normalizeLangTag(raw) {
+        if (!raw) return "";
+        var cleaned = String(raw).trim().toLowerCase().replace(/_/g, "-");
+        if (langMetaMap[cleaned]) return cleaned;
+        var primary = cleaned.split("-")[0];
+        return langMetaMap[primary] ? primary : "";
+    }
 
     function getCookie(name) {
         var match = document.cookie.match(new RegExp("(?:^|; )" + name + "=([^;]*)"));
@@ -159,10 +172,20 @@
             }
         });
 
+        document.querySelectorAll("[data-aria-label]").forEach(function (el) {
+            var key = el.getAttribute("data-aria-label");
+            if (key) {
+                el.setAttribute("aria-label", t(key));
+            }
+        });
+
         syncFieldSelectLabels();
         updateSyncAgeLabel();
         if (typeof updateOnboardingSnippets === "function") {
             updateOnboardingSnippets();
+        }
+        if (state.lastPreflightData && typeof renderPreflightResults === "function") {
+            renderPreflightResults(state.lastPreflightData);
         }
         if (state.tipTarget && tooltipEl && !tooltipEl.hidden) {
             showTooltip(state.tipTarget, true);
@@ -216,6 +239,9 @@
 
     function hideTooltip() {
         clearTimeout(state.tipTimer);
+        if (state.tipTarget && state.tipTarget.getAttribute("aria-describedby") === "ui-tooltip") {
+            state.tipTarget.removeAttribute("aria-describedby");
+        }
         state.tipTarget = null;
         if (!tooltipEl) return;
         tooltipEl.classList.remove("is-visible");
@@ -245,7 +271,11 @@
         state.tipTimer = setTimeout(function () {
             if (!target.isConnected) return;
             if (document.querySelector(".ui-select.is-open")) return;
+            if (state.tipTarget && state.tipTarget !== target && state.tipTarget.getAttribute("aria-describedby") === "ui-tooltip") {
+                state.tipTarget.removeAttribute("aria-describedby");
+            }
             state.tipTarget = target;
+            target.setAttribute("aria-describedby", "ui-tooltip");
             tooltipEl.textContent = text;
             tooltipEl.hidden = false;
             if (typeof tooltipEl.showPopover === "function") {
@@ -290,18 +320,43 @@
             if (Date.now() < state.suppressFocusTipUntil) return;
             var owner = findTipOwner(ev.target);
             if (!owner) return;
-            if (owner.matches && !owner.matches(":focus-visible")) return;
+            try {
+                if (owner.matches && !owner.matches(":focus-visible")) return;
+            } catch (e) {
+                // Fallback for older browsers without :focus-visible support.
+            }
             showTooltip(owner, true);
         });
         document.addEventListener("focusout", function () {
             hideTooltip();
         });
+        document.addEventListener("click", function (ev) {
+            var mark = ev.target.closest && ev.target.closest(".help-mark");
+            if (!mark) return;
+            ev.preventDefault();
+            if (state.tipTarget === mark && !tooltipEl.hidden) {
+                hideTooltip();
+            } else {
+                showTooltip(mark, true);
+            }
+        });
         document.addEventListener("keydown", function (ev) {
             if (ev.key === "Escape") {
                 hideTooltip();
+                return;
+            }
+            var mark = ev.target.closest && ev.target.closest(".help-mark");
+            if (mark && (ev.key === "Enter" || ev.key === " ")) {
+                ev.preventDefault();
+                if (state.tipTarget === mark && !tooltipEl.hidden) {
+                    hideTooltip();
+                } else {
+                    showTooltip(mark, true);
+                }
             }
         });
-        document.addEventListener("pointerdown", function () {
+        document.addEventListener("pointerdown", function (ev) {
+            if (ev.target.closest && ev.target.closest(".help-mark")) return;
             hideTooltip();
         });
         window.addEventListener("scroll", hideTooltip, true);
@@ -489,20 +544,20 @@
     // --- Initial language preference sync ---
 
     function syncInitialLang() {
-        var qs = (new URLSearchParams(window.location.search).get("lang") || "").trim().toLowerCase();
-        if (qs && langMetaMap[qs]) {
+        var qs = normalizeLangTag(new URLSearchParams(window.location.search).get("lang"));
+        if (qs) {
             applyLanguage(qs);
             return;
         }
-        var saved = (getCookie("admin_lang") || "").trim().toLowerCase();
+        var saved = normalizeLangTag(getCookie("admin_lang"));
         if (!saved) {
             try {
-                saved = (localStorage.getItem("admin_lang") || "").trim().toLowerCase();
+                saved = normalizeLangTag(localStorage.getItem("admin_lang"));
             } catch (e) {
                 saved = "";
             }
         }
-        if (saved && langMetaMap[saved] && saved !== state.lang) {
+        if (saved && saved !== state.lang) {
             applyLanguage(saved);
         } else {
             syncLangSelectUI();
@@ -616,9 +671,19 @@
         }
     }
 
+    function dialogHasUserInput(dialog) {
+        if (!dialog || dialog.id === "confirm-dialog") return false;
+        var inputs = dialog.querySelectorAll("input:not([type='hidden'])");
+        for (var i = 0; i < inputs.length; i++) {
+            var inp = inputs[i];
+            if (inp.value !== inp.defaultValue) return true;
+        }
+        return false;
+    }
+
     document.querySelectorAll("dialog.ui-dialog").forEach(function (dialog) {
         dialog.addEventListener("click", function (ev) {
-            if (ev.target === dialog) {
+            if (ev.target === dialog && !dialogHasUserInput(dialog)) {
                 closeDialog(dialog);
             }
         });
@@ -653,6 +718,7 @@
     var confirmMsgEl = document.getElementById("confirm-dialog-message");
     var confirmAcceptBtn = document.getElementById("confirm-accept-btn");
     var pendingConfirmAction = null;
+    var confirmOpenedAt = 0;
 
     function askConfirm(titleKey, messageText, isDanger, opener, onConfirm) {
         if (!confirmDialog || !confirmMsgEl || !confirmAcceptBtn) {
@@ -667,11 +733,19 @@
         confirmAcceptBtn.classList.toggle("btn-danger", Boolean(isDanger));
         confirmAcceptBtn.classList.toggle("btn-primary", !isDanger);
         pendingConfirmAction = onConfirm;
-        openDialog(confirmDialog, opener, "#confirm-accept-btn");
+        confirmOpenedAt = Date.now();
+        // Focus Cancel by default on destructive confirmations so holding Enter cannot accidentally confirm.
+        openDialog(confirmDialog, opener, isDanger ? "#confirm-cancel-btn" : "#confirm-accept-btn");
     }
 
     if (confirmAcceptBtn && confirmDialog) {
+        confirmDialog.addEventListener("keydown", function (ev) {
+            if (ev.repeat && (ev.key === "Enter" || ev.key === " ")) {
+                ev.preventDefault();
+            }
+        });
         confirmAcceptBtn.addEventListener("click", function () {
+            if (Date.now() - confirmOpenedAt < 180) return;
             var cb = pendingConfirmAction;
             pendingConfirmAction = null;
             closeDialog(confirmDialog);
@@ -682,14 +756,15 @@
         });
     }
 
-    document.addEventListener("click", function (ev) {
-        var btn = ev.target.closest("button[type='submit']");
-        if (!btn) return;
-        if (btn.dataset.confirmedOnce === "1") {
-            delete btn.dataset.confirmedOnce;
+    document.addEventListener("submit", function (ev) {
+        var form = ev.target;
+        if (!form || form.id === "add-app-form") return;
+        if (form._confirmBypassActive) {
+            form._confirmBypassActive = false;
             return;
         }
-        if (btn.closest("#add-app-dialog")) return;
+        var btn = ev.submitter;
+        if (!btn) return;
 
         var needsDirtyConfirm = state.dirty && btn.id !== "save-pools-btn";
         var confirmKey = btn.getAttribute("data-confirm");
@@ -705,15 +780,18 @@
         }
         var titleKey = confirmKey ? "dialog.confirm_title" : "dirty.confirm_title";
         var isDanger = btn.getAttribute("data-confirm-danger") === "1";
-        var targetForm = btn.form || btn.closest("form");
 
         askConfirm(titleKey, parts.join("\n\n"), isDanger, btn, function () {
-            if (!targetForm) return;
-            btn.dataset.confirmedOnce = "1";
-            if (typeof targetForm.requestSubmit === "function") {
-                targetForm.requestSubmit(btn);
-            } else {
-                btn.click();
+            if (!form.isConnected) return;
+            form._confirmBypassActive = true;
+            try {
+                if (typeof form.requestSubmit === "function") {
+                    form.requestSubmit(btn);
+                } else {
+                    form.submit();
+                }
+            } finally {
+                form._confirmBypassActive = false;
             }
         });
     });
@@ -846,6 +924,7 @@
     updateOnboardingSnippets();
 
     function renderPreflightResults(data) {
+        state.lastPreflightData = data;
         if (!preflightBox) return;
         preflightBox.textContent = "";
 
@@ -933,65 +1012,107 @@
         syncAppTargetField();
     }
 
-    if (addAppForm && manifestUrl) {
-        addAppForm.addEventListener("submit", function (ev) {
-            ev.preventDefault();
-            if (addAppError) addAppError.textContent = "";
-            if (appManifestBtn) appManifestBtn.disabled = true;
+    var manifestAbortController = null;
+    var manifestReqId = 0;
 
-            var targetType = appTargetInput ? appTargetInput.value : "org";
-            var payload = {
-                app_key: appKeyInput ? appKeyInput.value.trim() : "",
-                target_type: targetType,
-                org_name: targetType === "org" && appOrgInput ? appOrgInput.value.trim() : "",
-            };
+    if (addAppDialog) {
+        addAppDialog.addEventListener("close", function () {
+            manifestReqId += 1;
+            if (manifestAbortController) {
+                try {
+                    manifestAbortController.abort();
+                } catch (e) {
+                    // Ignore abort errors.
+                }
+                manifestAbortController = null;
+            }
+            if (appManifestBtn) appManifestBtn.disabled = false;
+        });
+    }
 
-            fetch(manifestUrl, {
-                method: "POST",
-                headers: {
-                    "Content-Type": "application/json",
-                    "X-CSRF-Token": csrfToken,
-                },
-                body: JSON.stringify(payload),
+    function submitManifestFlow() {
+        if (addAppError) addAppError.textContent = "";
+        if (appManifestBtn) appManifestBtn.disabled = true;
+
+        manifestReqId += 1;
+        var reqId = manifestReqId;
+        if (manifestAbortController) {
+            try {
+                manifestAbortController.abort();
+            } catch (e) {
+                // Ignore abort errors.
+            }
+        }
+        manifestAbortController = typeof AbortController === "function" ? new AbortController() : null;
+
+        var targetType = appTargetInput ? appTargetInput.value : "org";
+        var payload = {
+            app_key: appKeyInput ? appKeyInput.value.trim() : "",
+            target_type: targetType,
+            org_name: targetType === "org" && appOrgInput ? appOrgInput.value.trim() : "",
+        };
+        var opts = {
+            method: "POST",
+            headers: {
+                "Content-Type": "application/json",
+                "X-CSRF-Token": csrfToken,
+            },
+            body: JSON.stringify(payload),
+        };
+        if (manifestAbortController) opts.signal = manifestAbortController.signal;
+
+        fetch(manifestUrl, opts)
+            .then(function (r) {
+                return r.json().then(function (data) {
+                    return { status: r.status, data: data };
+                });
             })
-                .then(function (r) {
-                    return r.json().then(function (data) {
-                        return { status: r.status, data: data };
-                    });
-                })
-                .then(function (res) {
-                    if (res.status >= 400 || !res.data.github_action_url) {
-                        if (addAppError) {
-                            var pill = document.createElement("span");
-                            pill.className = "pill state-error";
-                            pill.textContent = (res.data && res.data.error) || t("manifest.err_failed");
-                            addAppError.textContent = "";
-                            addAppError.appendChild(pill);
-                        }
-                        if (appManifestBtn) appManifestBtn.disabled = false;
-                        return;
-                    }
-                    var postForm = document.createElement("form");
-                    postForm.method = "post";
-                    postForm.action = res.data.github_action_url;
-                    var hidden = document.createElement("input");
-                    hidden.type = "hidden";
-                    hidden.name = "manifest";
-                    hidden.value = res.data.manifest;
-                    postForm.appendChild(hidden);
-                    document.body.appendChild(postForm);
-                    postForm.submit();
-                })
-                .catch(function (err) {
+            .then(function (res) {
+                if (reqId !== manifestReqId || (addAppDialog && !addAppDialog.open)) return;
+                if (res.status >= 400 || !res.data.github_action_url) {
                     if (addAppError) {
                         var pill = document.createElement("span");
                         pill.className = "pill state-error";
-                        pill.textContent = String(err);
+                        pill.textContent = (res.data && res.data.error) || t("manifest.err_failed");
                         addAppError.textContent = "";
                         addAppError.appendChild(pill);
                     }
                     if (appManifestBtn) appManifestBtn.disabled = false;
-                });
+                    return;
+                }
+                state.dirty = false;
+                var postForm = document.createElement("form");
+                postForm.method = "post";
+                postForm.action = res.data.github_action_url;
+                var hidden = document.createElement("input");
+                hidden.type = "hidden";
+                hidden.name = "manifest";
+                hidden.value = res.data.manifest;
+                postForm.appendChild(hidden);
+                document.body.appendChild(postForm);
+                postForm.submit();
+            })
+            .catch(function (err) {
+                if (reqId !== manifestReqId || (err && err.name === "AbortError")) return;
+                if (addAppError) {
+                    var pill = document.createElement("span");
+                    pill.className = "pill state-error";
+                    pill.textContent = String(err);
+                    addAppError.textContent = "";
+                    addAppError.appendChild(pill);
+                }
+                if (appManifestBtn) appManifestBtn.disabled = false;
+            });
+    }
+
+    if (addAppForm && manifestUrl) {
+        addAppForm.addEventListener("submit", function (ev) {
+            ev.preventDefault();
+            if (state.dirty) {
+                askConfirm("dirty.confirm_title", t("dirty.confirm_body"), false, appManifestBtn, submitManifestFlow);
+                return;
+            }
+            submitManifestFlow();
         });
     }
 
@@ -1058,8 +1179,9 @@
             tdStatus.setAttribute("data-label", t("col.status"));
             var stLow = String(vm.status || "running").toLowerCase();
             var pill = document.createElement("span");
-            pill.className = "pill " + (VM_STATUS_CLASSES[stLow] || "state-active");
-            if (VM_STATUS_CLASSES[stLow]) {
+            var stClass = VM_STATUS_CLASSES[stLow] || "";
+            pill.className = stClass ? ("pill " + stClass) : "pill";
+            if (stClass) {
                 pill.setAttribute("data-i18n", "vm.status." + stLow);
                 pill.textContent = t("vm.status." + stLow);
             } else {
@@ -1285,6 +1407,19 @@
         }
 
         state.lastSyncMs = Date.now();
+        if (syncAgeEl && syncAgeEl.getAttribute("data-i18n") === "sync.sign_in_again") {
+            syncAgeEl.setAttribute("data-i18n", "sync.just_now");
+        }
+        if (autoToggleBtn && autoToggleBtn.classList.contains("state-error")) {
+            autoToggleBtn.classList.remove("state-error");
+            autoToggleBtn.classList.toggle("btn-active", state.autoRefresh);
+            var autoLbl = document.getElementById("auto-refresh-label");
+            if (autoLbl) {
+                var aLblKey = state.autoRefresh ? "nav.auto_10s" : "nav.auto_off";
+                autoLbl.setAttribute("data-i18n", aLblKey);
+                autoLbl.textContent = t(aLblKey);
+            }
+        }
         updateSyncAgeLabel();
     }
 
@@ -1337,7 +1472,9 @@
                 return r.json();
             })
             .then(function (data) {
-                if (data) applyStateSnapshot(data);
+                if (!data) return;
+                if (!force && (state.dirty || isEditingAnyForm())) return;
+                applyStateSnapshot(data);
             })
             .catch(function () {
                 // Keep existing view on transient network hiccup or timeout.

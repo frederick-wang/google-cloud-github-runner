@@ -1,12 +1,40 @@
 {
   "languages": [
-    {"code": "zh", "label": "简体中文", "dir": "ltr"},
-    {"code": "en", "label": "English", "dir": "ltr"},
-    {"code": "fr", "label": "Français", "dir": "ltr"},
-    {"code": "ru", "label": "Русский", "dir": "ltr"},
-    {"code": "es", "label": "Español", "dir": "ltr"},
-    {"code": "ja", "label": "日本語", "dir": "ltr"},
-    {"code": "ar", "label": "العربية", "dir": "rtl"}
+    {
+      "code": "zh",
+      "label": "简体中文",
+      "dir": "ltr"
+    },
+    {
+      "code": "en",
+      "label": "English",
+      "dir": "ltr"
+    },
+    {
+      "code": "fr",
+      "label": "Français",
+      "dir": "ltr"
+    },
+    {
+      "code": "ru",
+      "label": "Русский",
+      "dir": "ltr"
+    },
+    {
+      "code": "es",
+      "label": "Español",
+      "dir": "ltr"
+    },
+    {
+      "code": "ja",
+      "label": "日本語",
+      "dir": "ltr"
+    },
+    {
+      "code": "ar",
+      "label": "العربية",
+      "dir": "rtl"
+    }
   ],
   "strings": {
     "app.title": {
@@ -219,11 +247,11 @@
     "tip.auto_refresh": {
       "zh": "开关 10 秒局部自动刷新\n编辑表格、打开弹窗或切到后台标签页时自动暂停\n保证不冲掉输入且不影响 Cloud Run 空闲缩容",
       "en": "Toggle 10-second live refresh\nPauses automatically while editing, in dialogs, or when tab is hidden\nKeeps Cloud Run scale-to-zero intact",
-      "fr": "Activer/désactiver le rafraîchissement toutes les 10 s\nSe met en pause pendant l'édition, dans les fenêtres ou onglet masqué",
-      "ru": "Переключить автообновление каждые 10 с\nАвтоматически ставится на паузу при редактировании, в диалогах и в фоне",
-      "es": "Alternar actualización automática cada 10 s\nSe pausa al editar, abrir diálogos o cambiar de pestaña",
-      "ja": "10秒ごとの自動更新を切り替えます\n編集中・ダイアログ表示中・バックグラウンド時は自動一時停止",
-      "ar": "تبديل التحديث التلقائي كل 10 ثوانٍ\nيتوقف تلقائياً أثناء التعديل أو فتح النوافذ أو إخفاء التبويب"
+      "fr": "Activer/désactiver le rafraîchissement toutes les 10 s\nSe met en pause pendant l'édition, dans les fenêtres ou onglet masqué\nPréserve la mise à zéro de Cloud Run",
+      "ru": "Переключить автообновление каждые 10 с\nАвтоматически ставится на паузу при редактировании, в диалогах и в фоне\nНе мешает масштабированию Cloud Run до нуля",
+      "es": "Alternar actualización automática cada 10 s\nSe pausa al editar, abrir diálogos o cambiar de pestaña\nMantiene intacto el escalado a cero de Cloud Run",
+      "ja": "10秒ごとの自動更新を切り替えます\n編集中・ダイアログ表示中・バックグラウンド時は自動一時停止\nCloud Run のゼロスケールを妨げません",
+      "ar": "تبديل التحديث التلقائي كل 10 ثوانٍ\nيتوقف تلقائياً أثناء التعديل أو فتح النوافذ أو إخفاء التبويب\nيحافظ على التوسع الصفري في Cloud Run"
     },
     "tip.manual_refresh": {
       "zh": "立即拉取最新配额、运行中 VM 与统计数据",
@@ -722,12 +750,12 @@
     },
     "tip.pool_archive": {
       "zh": "{key} 当前有运行中 VM\n点击将安全归档并保留清理映射，不再接新单",
-      "en": "Retire {key} safely while active VMs finish and auto-delete",
-      "fr": "Archiver {key} en toute sécurité pendant la fin des VM actives",
-      "ru": "Безопасно архивировать {key}, пока завершаются активные ВМ",
-      "es": "Archivar {key} de forma segura mientras terminan las VMs activas",
-      "ja": "{key} を安全にアーカイブし稼働中 VM の終了後に退役させます",
-      "ar": "أرشفة {key} بأمان حتى تنتهي الأجهزة النشطة وتُحذف تلقائياً"
+      "en": "{key} currently has active VMs\nArchive safely while running VMs finish and auto-delete",
+      "fr": "{key} a des VM actives en cours\nArchiver en toute sécurité pendant que les VM actives se terminent",
+      "ru": "У {key} сейчас есть активные ВМ\nБезопасно архивировать, пока работающие ВМ завершатся и удалятся",
+      "es": "{key} tiene VMs activas en ejecución\nArchivar de forma segura mientras terminan y se eliminan automáticamente",
+      "ja": "{key} には稼働中 VM があります\n既存 VM の完了・自動削除を待ちつつ安全にアーカイブします",
+      "ar": "توجد أجهزة نشطة في {key} حالياً\nأرشفة آمنة مع إيقاف المهام الجديدة حتى تنتهي الأجهزة وتُحذف تلقائياً"
     },
     "tip.pool_remove": {
       "zh": "从 pools.json 移除空闲池 {key}（当前无运行中 VM）",
@@ -840,20 +868,20 @@
     "help.new_project": {
       "zh": "要接入的新 Google 账号名下的 GCP Project ID\n可在 Google Cloud 控制台顶部项目选择器中查看\n该项目的赠金将用于支付这里开出的 Spot VM",
       "en": "GCP Project ID from the new Google account\nFound in the top project picker of Cloud Console\nThat project's credits will pay for Spot VMs launched here",
-      "fr": "ID du projet GCP du nouveau compte Google\nVisible dans le sélecteur en haut de Cloud Console",
-      "ru": "ID проекта GCP нового аккаунта Google\nУказан в верхнем меню Google Cloud Console",
-      "es": "ID de proyecto GCP de la nueva cuenta de Google\nVisible en el selector superior de Cloud Console",
-      "ja": "接続する別 Google アカウントの GCP Project ID\nCloud Console 上部のプロジェクト選択で確認できます",
-      "ar": "معرّف مشروع GCP التابع لحساب Google الجديد\nتجد المعرّف في شريط اختيار المشروع أعلى Cloud Console"
+      "fr": "ID du projet GCP du nouveau compte Google\nVisible dans le sélecteur en haut de Cloud Console\nLes crédits de ce projet paieront les VM Spot lancées ici",
+      "ru": "ID проекта GCP нового аккаунта Google\nУказан в верхнем меню Google Cloud Console\nКредиты этого проекта будут оплачивать запускаемые здесь Spot ВМ",
+      "es": "ID de proyecto GCP de la nueva cuenta de Google\nVisible en el selector superior de Cloud Console\nLos créditos de este proyecto pagarán las VMs Spot creadas aquí",
+      "ja": "接続する別 Google アカウントの GCP Project ID\nCloud Console 上部のプロジェクト選択で確認できます\nこのプロジェクトのクレジットで Spot VM の費用を負担します",
+      "ar": "معرّف مشروع GCP التابع لحساب Google الجديد\nتجد المعرّف في شريط اختيار المشروع أعلى Cloud Console\nسيُستخدم رصيد هذا المشروع لدفع تكلفة أجهزة Spot VM هنا"
     },
     "help.new_zones": {
       "zh": "同一区域下的多个 GCE 可用区（逗号分隔）\n例如：asia-east2-a, asia-east2-b, asia-east2-c\n填多区可在单区 Spot 缺货时自动切换",
       "en": "Comma-separated GCE zones in the same region\nExample: asia-east2-a, asia-east2-b, asia-east2-c\nMultiple zones prevent Spot stockouts from stalling CI",
-      "fr": "Zones GCE de la même région séparées par des virgules\nEx. : asia-east2-a, asia-east2-b, asia-east2-c",
-      "ru": "Зоны GCE одного региона через запятую\nПример: asia-east2-a, asia-east2-b, asia-east2-c",
-      "es": "Zonas GCE de la misma región separadas por comas\nEj.: asia-east2-a, asia-east2-b, asia-east2-c",
-      "ja": "同一リージョンの複数 GCE ゾーン（カンマ区切り）\n例: asia-east2-a, asia-east2-b, asia-east2-c",
-      "ar": "عدة مناطق GCE ضمن نفس الإقليم مفصولة بفواصل\nمثال: asia-east2-a, asia-east2-b, asia-east2-c"
+      "fr": "Zones GCE de la même région séparées par des virgules\nEx. : asia-east2-a, asia-east2-b, asia-east2-c\nPlusieurs zones évitent les pénuries Spot sur une seule zone",
+      "ru": "Зоны GCE одного региона через запятую\nПример: asia-east2-a, asia-east2-b, asia-east2-c\nНесколько зон защищают от нехватки Spot ВМ в одной зоне",
+      "es": "Zonas GCE de la misma región separadas por comas\nEj.: asia-east2-a, asia-east2-b, asia-east2-c\nVarias zonas evitan bloqueos si falta capacidad Spot en una zona",
+      "ja": "同一リージョンの複数 GCE ゾーン（カンマ区切り）\n例: asia-east2-a, asia-east2-b, asia-east2-c\n複数指定すると単一ゾーンの Spot 在庫切れを回避できます",
+      "ar": "عدة مناطق GCE ضمن نفس الإقليم مفصولة بفواصل\nمثال: asia-east2-a, asia-east2-b, asia-east2-c\nاستخدام عدة مناطق يمنع توقف المهام عند نفاد سعة Spot في منطقة واحدة"
     },
     "help.new_templates": {
       "zh": "可选过滤项，限制此项目只承接特定 runs-on 规格\n留空或填 * 表示允许承接全部模板",
@@ -1416,11 +1444,11 @@
     "tip.create_install_github": {
       "zh": "生成应用清单并跳转 GitHub\n在网页确认创建并授权仓库后自动回传配置",
       "en": "Generate manifest and redirect to GitHub\nCredentials bind automatically after install",
-      "fr": "Générer le manifeste et rediriger vers GitHub",
-      "ru": "Создать манифест и перейти в GitHub для установки",
-      "es": "Generar manifiesto y redirigir a GitHub para instalar",
-      "ja": "マニフェストを生成して GitHub へ移動します",
-      "ar": "توليد البيان والانتقال إلى GitHub للإنشاء والتثبيت"
+      "fr": "Générer le manifeste et rediriger vers GitHub\nLes identifiants sont associés automatiquement après l'installation",
+      "ru": "Создать манифест и перейти в GitHub\nУчётные данные привяжутся автоматически после установки",
+      "es": "Generar manifiesto y redirigir a GitHub\nLas credenciales se vinculan automáticamente tras instalar",
+      "ja": "マニフェストを生成して GitHub へ移動します\nインストール後に認証情報が自動で連携されます",
+      "ar": "توليد البيان والانتقال إلى GitHub\nتُربط بيانات الاعتماد تلقائياً بعد التثبيت"
     },
     "section.active_instances": {
       "zh": "运行中实例",
@@ -1916,6 +1944,303 @@
       "es": "Pool {key} actualizado",
       "ja": "プール {key} を更新しました",
       "ar": "تم تحديث المجموعة {key}"
+    },
+    "aria.help": {
+      "zh": "帮助说明",
+      "en": "Help",
+      "fr": "Aide",
+      "ru": "Справка",
+      "es": "Ayuda",
+      "ja": "ヘルプ",
+      "ar": "مساعدة"
+    },
+    "aria.refresh": {
+      "zh": "刷新",
+      "en": "Refresh",
+      "fr": "Actualiser",
+      "ru": "Обновить",
+      "es": "Actualizar",
+      "ja": "更新",
+      "ar": "تحديث"
+    },
+    "aria.close": {
+      "zh": "关闭",
+      "en": "Close",
+      "fr": "Fermer",
+      "ru": "Закрыть",
+      "es": "Cerrar",
+      "ja": "閉じる",
+      "ar": "إغلاق"
+    },
+    "vm.status.stopped": {
+      "zh": "已停止",
+      "en": "Stopped",
+      "fr": "Arrêtée",
+      "ru": "Остановлена",
+      "es": "Detenida",
+      "ja": "停止済み",
+      "ar": "متوقف"
+    },
+    "vm.status.suspending": {
+      "zh": "挂起中",
+      "en": "Suspending",
+      "fr": "Mise en veille",
+      "ru": "Приостановка",
+      "es": "Suspendiendo",
+      "ja": "一時停止中",
+      "ar": "جارٍ التعليق"
+    },
+    "vm.status.suspended": {
+      "zh": "已挂起",
+      "en": "Suspended",
+      "fr": "En veille",
+      "ru": "Приостановлена",
+      "es": "Suspendida",
+      "ja": "一時停止済み",
+      "ar": "معلّق"
+    },
+    "vm.status.repairing": {
+      "zh": "修复中",
+      "en": "Repairing",
+      "fr": "Réparation",
+      "ru": "Восстановление",
+      "es": "Reparando",
+      "ja": "修復中",
+      "ar": "قيد الإصلاح"
+    },
+    "action.removed": {
+      "zh": "已移除",
+      "en": "removed",
+      "fr": "supprimé",
+      "ru": "удалён",
+      "es": "eliminado",
+      "ja": "削除済み",
+      "ar": "تمت الإزالة"
+    },
+    "action.archived": {
+      "zh": "已归档",
+      "en": "archived",
+      "fr": "archivé",
+      "ru": "архивирован",
+      "es": "archivado",
+      "ja": "アーカイブ済み",
+      "ar": "تمت الأرشفة"
+    },
+    "flash.pool_added_active": {
+      "zh": "已添加池 {key}（{project}）· 运行中",
+      "en": "Added {key} ({project}) · active",
+      "fr": "Pool {key} ajouté ({project}) · actif",
+      "ru": "Пул {key} добавлен ({project}) · активен",
+      "es": "Pool {key} añadido ({project}) · activo",
+      "ja": "プール {key}（{project}）を追加しました · 稼働中",
+      "ar": "تمت إضافة المجموعة {key} ({project}) · نشط"
+    },
+    "flash.pool_added_paused": {
+      "zh": "已添加池 {key} 并暂设为暂停，待 Worker 权限与模板通过预检 · {failed}",
+      "en": "Added {key} as Paused until worker IAM/templates pass preflight · {failed}",
+      "fr": "Pool {key} ajouté en pause en attendant la validation IAM/modèles · {failed}",
+      "ru": "Пул {key} добавлен на паузе до прохождения проверки IAM/шаблонов · {failed}",
+      "es": "Pool {key} añadido en pausa hasta aprobar la verificación IAM/plantillas · {failed}",
+      "ja": "プール {key} を一時停止状態で追加しました（IAM・テンプレート検証待ち）· {failed}",
+      "ar": "تمت إضافة المجموعة {key} مؤقتاً بحالة إيقاف حتى تنجح فحوصات الصلاحيات والقوالب · {failed}"
+    },
+    "flash.pool_add_failed": {
+      "zh": "添加池失败：{error}",
+      "en": "Add pool failed: {error}",
+      "fr": "Échec de l'ajout du pool : {error}",
+      "ru": "Не удалось добавить пул: {error}",
+      "es": "Error al añadir el pool: {error}",
+      "ja": "プールの追加に失敗しました: {error}",
+      "ar": "فشلت إضافة المجموعة: {error}"
+    },
+    "flash.save_failed": {
+      "zh": "保存失败：{error}",
+      "en": "Save failed: {error}",
+      "fr": "Échec de l'enregistrement : {error}",
+      "ru": "Ошибка сохранения: {error}",
+      "es": "Error al guardar: {error}",
+      "ja": "保存に失敗しました: {error}",
+      "ar": "فشل الحفظ: {error}"
+    },
+    "flash.pool_not_found": {
+      "zh": "未找到池 '{key}'",
+      "en": "Pool '{key}' not found",
+      "fr": "Pool « {key} » introuvable",
+      "ru": "Пул «{key}» не найден",
+      "es": "No se encontró el pool '{key}'",
+      "ja": "プール '{key}' が見つかりません",
+      "ar": "المجموعة '{key}' غير موجودة"
+    },
+    "flash.toggle_failed": {
+      "zh": "切换状态失败：{error}",
+      "en": "Toggle failed: {error}",
+      "fr": "Échec du basculement : {error}",
+      "ru": "Не удалось переключить состояние: {error}",
+      "es": "Error al cambiar el estado: {error}",
+      "ja": "状態の切り替えに失敗しました: {error}",
+      "ar": "فشل تبديل الحالة: {error}"
+    },
+    "flash.pool_removed_action": {
+      "zh": "{key}：{action}",
+      "en": "{key}: {action}",
+      "fr": "{key} : {action}",
+      "ru": "{key}: {action}",
+      "es": "{key}: {action}",
+      "ja": "{key}: {action}",
+      "ar": "{key}: {action}"
+    },
+    "flash.remove_failed": {
+      "zh": "移除失败：{error}",
+      "en": "Remove failed: {error}",
+      "fr": "Échec de la suppression : {error}",
+      "ru": "Ошибка удаления: {error}",
+      "es": "Error al eliminar: {error}",
+      "ja": "削除に失敗しました: {error}",
+      "ar": "فشلت الإزالة: {error}"
+    },
+    "flash.pool_check_ok": {
+      "zh": "{key} 检查通过 · {quotas} · {templates}",
+      "en": "{key} OK · {quotas} · {templates}",
+      "fr": "{key} OK · {quotas} · {templates}",
+      "ru": "{key} ОК · {quotas} · {templates}",
+      "es": "{key} OK · {quotas} · {templates}",
+      "ja": "{key} 正常 · {quotas} · {templates}",
+      "ar": "{key} سليم · {quotas} · {templates}"
+    },
+    "flash.pool_check_fail": {
+      "zh": "{key} 检查失败 · {detail}",
+      "en": "{key} FAIL · {detail}",
+      "fr": "{key} ÉCHEC · {detail}",
+      "ru": "{key} ОШИБКА · {detail}",
+      "es": "{key} FALLO · {detail}",
+      "ja": "{key} 失敗 · {detail}",
+      "ar": "{key} فشل · {detail}"
+    },
+    "flash.delete_failed": {
+      "zh": "删除失败：{error}",
+      "en": "Delete failed: {error}",
+      "fr": "Échec de la suppression : {error}",
+      "ru": "Ошибка удаления: {error}",
+      "es": "Error al eliminar: {error}",
+      "ja": "削除に失敗しました: {error}",
+      "ar": "فشل الحذف: {error}"
+    },
+    "flash.reconcile_failed": {
+      "zh": "补拉失败：{error}",
+      "en": "Reconcile failed: {error}",
+      "fr": "Échec du rattrapage : {error}",
+      "ru": "Ошибка сверки: {error}",
+      "es": "Error al reconciliar: {error}",
+      "ja": "再調整に失敗しました: {error}",
+      "ar": "فشلت المزامنة: {error}"
+    },
+    "flash.app_not_found": {
+      "zh": "未找到 GitHub App '{key}'",
+      "en": "GitHub App '{key}' not found",
+      "fr": "GitHub App « {key} » introuvable",
+      "ru": "GitHub App «{key}» не найден",
+      "es": "No se encontró GitHub App '{key}'",
+      "ja": "GitHub App '{key}' が見つかりません",
+      "ar": "تطبيق GitHub '{key}' غير موجود"
+    },
+    "flash.app_waiting_install": {
+      "zh": "应用 {key}：等待在 GitHub 完成安装（当前发现 {count} 个）{hint}",
+      "en": "App {key}: waiting for GitHub installation ({count} found){hint}",
+      "fr": "App {key} : en attente d'installation sur GitHub ({count} trouvée(s)){hint}",
+      "ru": "App {key}: ожидание установки в GitHub (найдено: {count}){hint}",
+      "es": "App {key}: esperando instalación en GitHub ({count} encontrada(s)){hint}",
+      "ja": "App {key}: GitHub でのインストール待ち（{count} 件検出）{hint}",
+      "ar": "التطبيق {key}: بانتظار التثبيت على GitHub (تم العثور على {count}){hint}"
+    },
+    "flash.app_check_ok": {
+      "zh": "应用 {key} 检查通过 · App {app_id} · Installation {installation_id}",
+      "en": "App {key} OK · App {app_id} · Installation {installation_id}",
+      "fr": "App {key} OK · App {app_id} · Installation {installation_id}",
+      "ru": "App {key} ОК · App {app_id} · Installation {installation_id}",
+      "es": "App {key} OK · App {app_id} · Installation {installation_id}",
+      "ja": "App {key} 正常 · App {app_id} · Installation {installation_id}",
+      "ar": "التطبيق {key} سليم · App {app_id} · Installation {installation_id}"
+    },
+    "flash.app_check_fail": {
+      "zh": "应用 {key} 检查失败 · {error}",
+      "en": "App {key} FAIL · {error}",
+      "fr": "App {key} ÉCHEC · {error}",
+      "ru": "App {key} ОШИБКА · {error}",
+      "es": "App {key} FALLO · {error}",
+      "ja": "App {key} 失敗 · {error}",
+      "ar": "التطبيق {key} فشل · {error}"
+    },
+    "flash.app_remove_failed": {
+      "zh": "移除 GitHub App 失败：{error}",
+      "en": "Remove GitHub App failed: {error}",
+      "fr": "Échec de la suppression du GitHub App : {error}",
+      "ru": "Не удалось удалить GitHub App: {error}",
+      "es": "Error al eliminar GitHub App: {error}",
+      "ja": "GitHub App の削除に失敗しました: {error}",
+      "ar": "فشلت إزالة تطبيق GitHub: {error}"
+    },
+    "flash.app_callback_invalid": {
+      "zh": "GitHub App 回调状态已过期或无效",
+      "en": "GitHub App callback state expired or invalid",
+      "fr": "L'état de rappel GitHub App a expiré ou est invalide",
+      "ru": "Состояние обратного вызова GitHub App истекло или недействительно",
+      "es": "El estado de retorno de GitHub App caducó o no es válido",
+      "ja": "GitHub App コールバック状態が期限切れまたは無効です",
+      "ar": "حالة استدعاء تطبيق GitHub منتهية الصلاحية أو غير صالحة"
+    },
+    "flash.app_created_sync": {
+      "zh": "已创建 GitHub App {key}（App ID {app_id}），请在 GitHub 完成安装后点击同步",
+      "en": "Created GitHub App {key} (App ID {app_id}); install it on GitHub and click Sync",
+      "fr": "GitHub App {key} créé (App ID {app_id}) ; installez-le sur GitHub puis cliquez sur Synchroniser",
+      "ru": "GitHub App {key} создан (App ID {app_id}); установите его в GitHub и нажмите «Синхронизировать»",
+      "es": "GitHub App {key} creado (App ID {app_id}); instálalo en GitHub y pulsa Sincronizar",
+      "ja": "GitHub App {key}（App ID {app_id}）を作成しました。GitHub でインストール後に同期をクリックしてください",
+      "ar": "تم إنشاء تطبيق GitHub {key} (App ID {app_id})؛ ثبّته على GitHub ثم اضغط مزامنة"
+    },
+    "flash.app_create_failed": {
+      "zh": "创建 GitHub App 失败：{error}",
+      "en": "GitHub App creation failed: {error}",
+      "fr": "Échec de la création du GitHub App : {error}",
+      "ru": "Не удалось создать GitHub App: {error}",
+      "es": "Error al crear GitHub App: {error}",
+      "ja": "GitHub App の作成に失敗しました: {error}",
+      "ar": "فشل إنشاء تطبيق GitHub: {error}"
+    },
+    "flash.app_install_expired": {
+      "zh": "GitHub 安装回调已过期或缺少待绑定状态",
+      "en": "GitHub installation callback expired or missing pending state",
+      "fr": "Le rappel d'installation GitHub a expiré ou l'état en attente est manquant",
+      "ru": "Обратный вызов установки GitHub истёк или отсутствует ожидающее состояние",
+      "es": "El retorno de instalación de GitHub caducó o falta el estado pendiente",
+      "ja": "GitHub インストールコールバックが期限切れ、または待機状態がありません",
+      "ar": "انتهت صلاحية استدعاء تثبيت GitHub أو أن الحالة المعلقة مفقودة"
+    },
+    "flash.app_install_mismatch": {
+      "zh": "未找到待绑定的 GitHub App '{key}' 或状态不匹配",
+      "en": "Pending GitHub App '{key}' not found or mismatched",
+      "fr": "GitHub App en attente « {key} » introuvable ou non concordant",
+      "ru": "Ожидающий GitHub App «{key}» не найден или не совпадает",
+      "es": "GitHub App pendiente '{key}' no encontrado o no coincide",
+      "ja": "待機中の GitHub App '{key}' が見つからないか一致しません",
+      "ar": "تطبيق GitHub المعلق '{key}' غير موجود أو غير متطابق"
+    },
+    "flash.app_connected": {
+      "zh": "已接入 GitHub App {key}（{account}）· Installation {installation_id}",
+      "en": "Connected GitHub App {key} ({account}) · Installation {installation_id}",
+      "fr": "GitHub App {key} connecté ({account}) · Installation {installation_id}",
+      "ru": "GitHub App {key} подключён ({account}) · Installation {installation_id}",
+      "es": "GitHub App {key} conectado ({account}) · Installation {installation_id}",
+      "ja": "GitHub App {key}（{account}）を接続しました · Installation {installation_id}",
+      "ar": "تم ربط تطبيق GitHub {key} ({account}) · Installation {installation_id}"
+    },
+    "flash.app_bind_failed": {
+      "zh": "绑定 Installation {installation_id} 失败：{error}",
+      "en": "Failed to bind installation {installation_id}: {error}",
+      "fr": "Échec de la liaison de l'installation {installation_id} : {error}",
+      "ru": "Не удалось привязать установку {installation_id}: {error}",
+      "es": "Error al vincular la instalación {installation_id}: {error}",
+      "ja": "Installation {installation_id} の紐付けに失敗しました: {error}",
+      "ar": "فشل ربط التثبيت {installation_id}: {error}"
     }
   }
 }

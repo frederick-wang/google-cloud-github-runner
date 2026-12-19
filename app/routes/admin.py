@@ -119,16 +119,41 @@ def _get_lang():
     )
 
 
-def _i18n_context(lang):
+_LOGIN_CATALOG_KEYS = frozenset({
+    "app.title",
+    "tip.lang_select",
+    "tip.login_password",
+    "tip.login_submit",
+})
+
+
+def _i18n_context(lang, *, login_only=False):
     """Build common Jinja template variables for multi-language SSR & client switching."""
+    full_catalog = get_catalog()
+    if login_only:
+        catalog = {
+            "languages": full_catalog["languages"],
+            "strings": {
+                k: v
+                for k, v in full_catalog["strings"].items()
+                if k in _LOGIN_CATALOG_KEYS or k.startswith("login.")
+            },
+        }
+    else:
+        catalog = full_catalog
     return {
         "lang": lang,
         "lang_dir": get_lang_dir(lang),
         "lang_label": get_lang_label(lang),
         "languages": SUPPORTED_LANGUAGES,
-        "i18n_catalog": get_catalog(),
+        "i18n_catalog": catalog,
         "t": lambda msg_key, /, **kw: translate(lang, msg_key, **kw),
     }
+
+
+def _flash_lang(msg_key, category="info", /, **kwargs):
+    """Flash a translated message using the current request language."""
+    flash(translate(_get_lang(), msg_key, **kwargs), category)
 
 
 def _get_control_plane_identity():
@@ -470,7 +495,9 @@ def login():
 
     if request.method == "POST":
         if locked:
-            return render_template("admin_login.html", locked=True, error=None, error_key=None, **_i18n_context(lang)), 403
+            return render_template(
+                "admin_login.html", locked=True, error=None, error_key=None, **_i18n_context(lang, login_only=True)
+            ), 403
         ip = _client_ip()
         if _is_rate_limited(ip):
             err_key = "login.too_many_attempts"
@@ -479,7 +506,7 @@ def login():
                 locked=False,
                 error=translate(lang, err_key),
                 error_key=err_key,
-                **_i18n_context(lang),
+                **_i18n_context(lang, login_only=True),
             ), 429
         provided = request.form.get("password", "")
         if secrets.compare_digest(provided, configured_pw):
@@ -496,12 +523,14 @@ def login():
             locked=False,
             error=translate(lang, err_key),
             error_key=err_key,
-            **_i18n_context(lang),
+            **_i18n_context(lang, login_only=True),
         ), 401
 
     if not locked and session.get("admin_authed"):
         return redirect(url_for("admin.dashboard"))
-    return render_template("admin_login.html", locked=locked, error=None, error_key=None, **_i18n_context(lang))
+    return render_template(
+        "admin_login.html", locked=locked, error=None, error_key=None, **_i18n_context(lang, login_only=True)
+    )
 
 
 @admin_bp.route("/logout", methods=["POST"])
@@ -666,7 +695,7 @@ def add_pool():
     """Add a new worker pool, automatically pausing it if preflight checks do not pass yet."""
     store = PoolStore()
     if not store.is_persistent:
-        flash("Set POOL_CONFIG_BUCKET to persist pool changes", "warning")
+        _flash_lang("flash.need_bucket_pools", "warning")
         return redirect(url_for("admin.dashboard"))
 
     try:
@@ -703,19 +732,16 @@ def add_pool():
         store.save_config(doc, expected_generation=gen)
 
         if preflight["ok"]:
-            flash(f"Added {candidate.key} ({candidate.project_id}) · active", "success")
+            _flash_lang("flash.pool_added_active", "success", key=candidate.key, project=candidate.project_id)
         else:
             failed = [
                 f"{name}: {info['detail']}"
                 for name, info in preflight["checks"].items()
                 if not info["ok"]
             ]
-            flash(
-                f"Added {candidate.key} as Paused until worker IAM/templates pass preflight · {'; '.join(failed)}",
-                "warning",
-            )
+            _flash_lang("flash.pool_added_paused", "warning", key=candidate.key, failed="; ".join(failed))
     except Exception as e:
-        flash(f"Add pool failed: {_safe_error_summary(e)}", "error")
+        _flash_lang("flash.pool_add_failed", "error", error=_safe_error_summary(e))
     return redirect(url_for("admin.dashboard"))
 
 
@@ -778,16 +804,15 @@ def save_pools():
 
         doc["pools"] = updated_pools
         store.save_config(doc, expected_generation=gen)
-        flash(translate(lang, "flash.saved"), "success")
+        _flash_lang("flash.saved", "success")
     except Exception as e:
-        flash(f"Save failed: {_safe_error_summary(e)}", "error")
+        _flash_lang("flash.save_failed", "error", error=_safe_error_summary(e))
     return redirect(url_for("admin.dashboard"))
 
 
 @admin_bp.route("/pools/<key>/toggle", methods=["POST"])
 def toggle_pool(key):
     store = PoolStore()
-    lang = _get_lang()
     try:
         doc, gen = store.load_config(bypass_cache=True)
         matched = False
@@ -801,22 +826,23 @@ def toggle_pool(key):
                     item["enabled"] = not bool(item.get("enabled", True))
                 break
         if not matched:
-            flash(f"Pool '{key}' not found", "error")
+            _flash_lang("flash.pool_not_found", "error", key=key)
         else:
             store.save_config(doc, expected_generation=gen)
-            flash(translate(lang, "flash.updated_pool", key=key), "success")
+            _flash_lang("flash.updated_pool", "success", key=key)
     except Exception as e:
-        flash(f"Toggle failed: {e}", "error")
+        _flash_lang("flash.toggle_failed", "error", error=str(e))
     return redirect(url_for("admin.dashboard"))
 
 
 @admin_bp.route("/pools/<key>/remove", methods=["POST"])
 def remove_pool(key):
     store = PoolStore()
+    lang = _get_lang()
     gcloud_client = GCloudClient()
     pool = store.get_pool(key, bypass_cache=True)
     if not pool:
-        flash(f"Pool '{key}' not found", "error")
+        _flash_lang("flash.pool_not_found", "error", key=key)
         return redirect(url_for("admin.dashboard"))
 
     active_vms = 0
@@ -828,9 +854,10 @@ def remove_pool(key):
 
     try:
         action = store.remove_or_archive_pool(key, active_vm_count=active_vms)
-        flash(f"{key}: {action}", "success")
+        action_label = translate(lang, f"action.{action}") if action in ("removed", "archived") else action
+        flash(translate(lang, "flash.pool_removed_action", key=key, action=action_label), "success")
     except Exception as e:
-        flash(f"Remove failed: {e}", "error")
+        _flash_lang("flash.remove_failed", "error", error=str(e))
     return redirect(url_for("admin.dashboard"))
 
 
@@ -839,7 +866,7 @@ def check_pool(key):
     store = PoolStore()
     pool = store.get_pool(key, bypass_cache=True)
     if not pool:
-        flash(f"Pool '{key}' not found", "error")
+        _flash_lang("flash.pool_not_found", "error", key=key)
         return redirect(url_for("admin.dashboard"))
 
     try:
@@ -852,12 +879,12 @@ def check_pool(key):
         if result["ok"]:
             q = result["checks"]["quotas"]["detail"]
             t = result["checks"]["templates"]["detail"]
-            flash(f"{key} OK · {q} · {t}", "success")
+            _flash_lang("flash.pool_check_ok", "success", key=key, quotas=q, templates=t)
         else:
             failed = [f"{name}: {info['detail']}" for name, info in result["checks"].items() if not info["ok"]]
-            flash(f"{key} FAIL · {'; '.join(failed)}", "error")
+            _flash_lang("flash.pool_check_fail", "error", key=key, detail="; ".join(failed))
     except Exception as e:
-        flash(f"{key} FAIL · {_safe_error_summary(e)}", "error")
+        _flash_lang("flash.pool_check_fail", "error", key=key, detail=_safe_error_summary(e))
     return redirect(url_for("admin.dashboard"))
 
 
@@ -888,7 +915,7 @@ def delete_instance():
         )
         flash(translate(lang, "flash.deleted_instance", name=instance_name), "success")
     except Exception as e:
-        flash(f"Delete failed: {e}", "error")
+        _flash_lang("flash.delete_failed", "error", error=str(e))
     return redirect(url_for("admin.dashboard"))
 
 
@@ -899,7 +926,7 @@ def trigger_reconcile():
         created = WebhookService().reconcile_queued_jobs(force_sweep=True)
         flash(translate(lang, "flash.reconcile_spawned", count=len(created)), "success")
     except Exception as e:
-        flash(f"Reconcile failed: {e}", "error")
+        _flash_lang("flash.reconcile_failed", "error", error=str(e))
     return redirect(url_for("admin.dashboard"))
 
 
@@ -938,7 +965,7 @@ def check_github_app(app_key):
     """Verify GitHub App credentials (and auto-discover installation_id if newly installed)."""
     app_cfg = get_app_by_key(app_key, bypass_cache=True)
     if not app_cfg:
-        flash(f"GitHub App '{app_key}' not found", "error")
+        _flash_lang("flash.app_not_found", "error", key=app_key)
         return redirect(url_for("admin.dashboard"))
 
     try:
@@ -961,16 +988,25 @@ def check_github_app(app_key):
                         html_url = (app_resp.json() or {}).get("html_url", "")
                         if html_url:
                             install_hint = f" · {html_url}/installations/new"
-                flash(
-                    f"App {app_key}: waiting for GitHub installation ({len(installs)} found){install_hint}",
+                _flash_lang(
+                    "flash.app_waiting_install",
                     "warning",
+                    key=app_key,
+                    count=len(installs),
+                    hint=install_hint,
                 )
                 return redirect(url_for("admin.dashboard"))
 
         gh.get_installation_access_token()
-        flash(f"App {app_key} OK · App {app_cfg.app_id} · Installation {installation_id}", "success")
+        _flash_lang(
+            "flash.app_check_ok",
+            "success",
+            key=app_key,
+            app_id=app_cfg.app_id,
+            installation_id=installation_id,
+        )
     except Exception as e:
-        flash(f"App {app_key} FAIL · {_safe_error_summary(e)}", "error")
+        _flash_lang("flash.app_check_fail", "error", key=app_key, error=_safe_error_summary(e))
     return redirect(url_for("admin.dashboard"))
 
 
@@ -994,7 +1030,7 @@ def remove_github_app(app_key):
         remove_github_app_from_secret(app_key)
         flash(translate(lang, "flash.removed_app", key=app_key), "success")
     except Exception as e:
-        flash(f"Remove GitHub App failed: {_safe_error_summary(e)}", "error")
+        _flash_lang("flash.app_remove_failed", "error", error=_safe_error_summary(e))
     return redirect(url_for("admin.dashboard"))
 
 
@@ -1059,7 +1095,7 @@ def create_app_manifest():
 def github_app_callback():
     """Exchange GitHub App Manifest code, persist credentials to Secret Manager, and redirect to install."""
     if not can_manage_github_apps():
-        flash("Set GITHUB_APPS_SECRET to manage GitHub Apps from /admin", "warning")
+        _flash_lang("flash.need_apps_secret", "warning")
         return redirect(url_for("admin.dashboard"))
 
     code = (request.args.get("code") or "").strip()
@@ -1073,7 +1109,7 @@ def github_app_callback():
         or not secrets.compare_digest(state_param, str(pending.get("state", "")))
         or (time.time() - float(pending.get("ts", 0))) > MANIFEST_STATE_TTL
     ):
-        flash("GitHub App callback state expired or invalid", "error")
+        _flash_lang("flash.app_callback_invalid", "error")
         return redirect(url_for("admin.dashboard"))
 
     session.pop("pending_gh_app", None)
@@ -1108,9 +1144,9 @@ def github_app_callback():
         }
         if slug:
             return redirect(GitHubService.get_installation_url(slug))
-        flash(f"Created GitHub App {app_key} (App ID {app_id}); install it on GitHub and click Sync", "success")
+        _flash_lang("flash.app_created_sync", "success", key=app_key, app_id=app_id)
     except Exception as e:
-        flash(f"GitHub App creation failed: {_safe_error_summary(e)}", "error")
+        _flash_lang("flash.app_create_failed", "error", error=_safe_error_summary(e))
     return redirect(url_for("admin.dashboard"))
 
 
@@ -1125,7 +1161,7 @@ def github_app_complete():
         or not isinstance(pending, dict)
         or (time.time() - float(pending.get("ts", 0))) > MANIFEST_STATE_TTL
     ):
-        flash("GitHub installation callback expired or missing pending state", "warning")
+        _flash_lang("flash.app_install_expired", "warning")
         return redirect(url_for("admin.dashboard"))
 
     app_key = str(pending.get("key") or "")
@@ -1133,7 +1169,7 @@ def github_app_complete():
     intended_org = str(pending.get("intended_org") or "")
     app_cfg = get_app_by_key(app_key, bypass_cache=True)
     if not app_cfg or (expected_app_id and str(app_cfg.app_id) != expected_app_id):
-        flash(f"Pending GitHub App '{app_key}' not found or mismatched", "error")
+        _flash_lang("flash.app_install_mismatch", "error", key=app_key)
         return redirect(url_for("admin.dashboard"))
 
     try:
@@ -1154,7 +1190,18 @@ def github_app_complete():
 
         upsert_github_app_in_secret({"key": app_key, "installation_id": installation_id})
         session.pop("pending_gh_install", None)
-        flash(f"Connected GitHub App {app_key} ({account or app_key}) · Installation {installation_id}", "success")
+        _flash_lang(
+            "flash.app_connected",
+            "success",
+            key=app_key,
+            account=account or app_key,
+            installation_id=installation_id,
+        )
     except Exception as e:
-        flash(f"Failed to bind installation {installation_id}: {_safe_error_summary(e)}", "error")
+        _flash_lang(
+            "flash.app_bind_failed",
+            "error",
+            installation_id=installation_id,
+            error=_safe_error_summary(e),
+        )
     return redirect(url_for("admin.dashboard"))

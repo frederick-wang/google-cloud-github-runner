@@ -28,13 +28,22 @@ class TestAdminI18nCatalog:
         assert len(strings) >= 100
         for key, entry in strings.items():
             assert isinstance(entry, dict), f"Key {key} must map to a dict"
-            en_placeholders = set(_PLACEHOLDER_RE.findall(entry.get("en", "")))
+            en_val = entry.get("en", "")
+            en_placeholders = set(_PLACEHOLDER_RE.findall(en_val))
+            en_newlines = en_val.count("\n")
+            sample_vars = {p: "X" for p in en_placeholders}
             for code in SUPPORTED_LANG_CODES:
                 val = entry.get(code)
                 assert isinstance(val, str) and val.strip(), f"Missing {code} translation for {key}"
                 assert set(_PLACEHOLDER_RE.findall(val)) == en_placeholders, (
                     f"Placeholder mismatch for {key} ({code})"
                 )
+                assert val.count("\n") == en_newlines, (
+                    f"Newline count mismatch for {key} ({code}): {val.count(chr(10))} != {en_newlines}"
+                )
+                # Ensure no stray unescaped braces can trigger ValueError at format_map time.
+                formatted = val.format_map(sample_vars)
+                assert isinstance(formatted, str)
 
     def test_resolve_lang_precedence_and_subtags(self):
         assert resolve_lang("fr", "zh", "ja,en;q=0.8") == "fr"
