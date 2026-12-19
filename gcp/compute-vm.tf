@@ -5,17 +5,17 @@ locals {
 }
 
 # Create instance templates for each GitHub Actions runner type
-# https://github.com/GoogleCloudPlatform/cloud-foundation-fabric/blob/v53.0.0/modules/compute-vm/README.md
+# https://github.com/GoogleCloudPlatform/cloud-foundation-fabric/blob/v61.0.0/modules/compute-vm/README.md
 module "github-runners-vm-templates" {
-  source   = "git::https://github.com/GoogleCloudPlatform/cloud-foundation-fabric//modules/compute-vm?ref=v53.0.0"
+  source   = "git::https://github.com/GoogleCloudPlatform/cloud-foundation-fabric//modules/compute-vm?ref=v61.0.0"
   for_each = local.github_runners_types_map
 
   project_id = module.project.project_id
   zone       = "${var.region}-${var.zone}"
 
-  name          = each.value.name
-  description   = "GitHub Actions runner template (${upper(each.value.arch)}), ${each.value.vcpu} vCPU, ${each.value.memory} GB memory, ${each.value.disk_size} GB SSD (Terraform-managed)"
-  instance_type = each.value.instance_type
+  name         = each.value.name
+  description  = "GitHub Actions runner template (${upper(each.value.arch)}), ${each.value.vcpu} vCPU, ${each.value.memory} GB memory, ${each.value.disk_size} GB SSD (Terraform-managed)"
+  machine_type = each.value.instance_type
 
   network_interfaces = [{
     network    = module.vpc-github-runners.self_link
@@ -33,7 +33,7 @@ module "github-runners-vm-templates" {
     }
   }
 
-  options = {
+  scheduling_config = {
     termination_action = "DELETE"
     # https://docs.github.com/en/actions/reference/limits#existing-system-limits
     max_run_duration = {
