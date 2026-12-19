@@ -1,0 +1,153 @@
+import random
+from unittest.mock import MagicMock, patch
+
+import pytest
+
+from app.clients.gcloud_client import GCloudClient
+from app.services.pool_service import (
+    PoolConfig,
+    PoolStore,
+    PoolStoreConflictError,
+    get_cooldown_remaining,
+    parse_runner_pool_key,
+    select_targets,
+    set_cooldown,
+)
+
+
+class TestPoolConfigAndParsing:
+    def test_pool_validation(self):
+        pool = PoolConfig(key="poola", project_id="example-proj-a", zones=["asia-east2-a", "asia-east2-b"], weight=70)
+        pool.validate()
+        assert pool.region == "asia-east2"
+
+        with pytest.raises(ValueError, match="Invalid pool key"):
+            PoolConfig(key="dependabot", project_id="example-proj-a", zones=["asia-east2-a"]).validate()
+
+        with pytest.raises(ValueError, match="same region"):
+            PoolConfig(key="poola", project_id="example-proj-a", zones=["asia-east2-a", "us-central1-a"]).validate()
+
+        with pytest.raises(ValueError, match="weight"):
+            PoolConfig(key="poola", project_id="example-proj-a", zones=["asia-east2-a"], weight=-1).validate()
+
+    def test_parse_runner_pool_key(self):
+        assert parse_runner_pool_key("gcp-runner-poola-0123456789abcdef") == "poola"
+        assert parse_runner_pool_key("gcp-runner-dependabot-poolb-0123456789abcdef") == "poolb"
+        assert parse_runner_pool_key("gcp-runner-0123456789abcdef") is None
+        assert parse_runner_pool_key("gcp-runner-dependabot-0123456789abcdef") is None
+        assert parse_runner_pool_key("other-runner-123") is None
+
+
+class TestWeightedSelectionAndCooldowns:
+    def test_weighted_distribution_and_standby_ordering(self):
+        pools = [
+            PoolConfig(key="p1", project_id="example-proj-1", zones=["asia-east2-a"], weight=80, enabled=True),
+            PoolConfig(key="p2", project_id="example-proj-2", zones=["asia-east2-a"], weight=20, enabled=True),
+            PoolConfig(key="bak", project_id="example-proj-3", zones=["asia-east2-a"], weight=0, enabled=True),
+            PoolConfig(key="off", project_id="example-proj-4", zones=["asia-east2-a"], weight=100, enabled=False),
+        ]
+        rng = random.Random(42)
+        first_hits = {"p1": 0, "p2": 0}
+        for _ in range(500):
+            targets = select_targets(pools, "gcp-mid", rng=rng)
+            keys = [p.key for p, _ in targets]
+            assert keys[-1] == "bak"
+            assert "off" not in keys
+            first_hits[keys[0]] += 1
+
+        # Expect roughly 80/20 split with generous tolerance.
+        assert 350 <= first_hits["p1"] <= 450
+        assert 50 <= first_hits["p2"] <= 150
+
+    def test_zone_and_project_cooldowns_and_template_filter(self):
+        pools = [
+            PoolConfig(
+                key="p1",
+                project_id="example-proj-1",
+                zones=["asia-east2-a", "asia-east2-b"],
+                weight=50,
+                allowed_templates=["gcp-slim", "gcp-mid"],
+            ),
+            PoolConfig(key="p2", project_id="example-proj-2", zones=["asia-east2-a"], weight=50),
+        ]
+        # Template filter excludes p1 for gcp-std.
+        targets_std = select_targets(pools, "gcp-std")
+        assert [(p.key, z) for p, z in targets_std] == [("p2", "asia-east2-a")]
+
+        # Zone stockout skips only asia-east2-a on p1, keeping asia-east2-b available.
+        set_cooldown("example-proj-1", zone="asia-east2-a", seconds=60, reason="stockout")
+        rem, reason = get_cooldown_remaining("example-proj-1", zone="asia-east2-a")
+        assert rem > 0 and reason == "stockout"
+        targets_mid = select_targets(pools, "gcp-mid")
+        assert ("p1", "asia-east2-a") not in [(p.key, z) for p, z in targets_mid]
+        assert ("p1", "asia-east2-b") in [(p.key, z) for p, z in targets_mid]
+
+        # Project-wide quota cooldown removes all zones of example-proj-1.
+        set_cooldown("example-proj-1", zone=None, seconds=60, reason="quota")
+        targets_after_quota = select_targets(pools, "gcp-mid")
+        assert [(p.key, z) for p, z in targets_after_quota] == [("p2", "asia-east2-a")]
+
+
+class TestPoolStore:
+    def test_local_store_roundtrip_and_safe_archival(self, tmp_path):
+        store = PoolStore(local_path=str(tmp_path))
+        assert store.is_persistent is True
+
+        doc = {
+            "analytics_firestore_enabled": False,
+            "pools": [
+                {"key": "p1", "project_id": "example-proj-1", "zones": ["asia-east2-a"], "weight": 60, "enabled": True},
+                {"key": "p2", "project_id": "example-proj-2", "zones": ["asia-east2-b"], "weight": 40, "enabled": True},
+            ],
+        }
+        gen = store.save_config(doc)
+        loaded, loaded_gen = store.load_config()
+        assert loaded_gen == gen
+        assert len(loaded["pools"]) == 2
+
+        # Archiving while VMs active keeps pool in registry with enabled=False, archived=True.
+        assert store.remove_or_archive_pool("p2", active_vm_count=2) == "archived"
+        p2 = store.get_pool("p2", bypass_cache=True)
+        assert p2 is not None and p2.archived is True and p2.enabled is False
+
+        # Removing with 0 active VMs removes it completely.
+        assert store.remove_or_archive_pool("p2", active_vm_count=0) == "removed"
+        assert store.get_pool("p2", bypass_cache=True) is None
+
+    def test_gcs_store_optimistic_lock_retry(self):
+        store = PoolStore(bucket="example-config-bucket")
+        session = MagicMock()
+
+        def _resp(code, data):
+            r = MagicMock()
+            r.status_code = code
+            r.json.return_value = data
+            r.text = str(data)
+            return r
+
+        # First mutate attempt hits 412 conflict; second succeeds with fresh generation.
+        session.request.side_effect = [
+            _resp(200, {"generation": "1"}),
+            _resp(200, {"inflight_ops": [], "queued_retries": []}),
+            _resp(412, {"error": {"message": "Precondition Failed"}}),
+            _resp(200, {"generation": "2"}),
+            _resp(200, {"inflight_ops": [], "queued_retries": []}),
+            _resp(200, {"generation": "3"}),
+        ]
+
+        with patch.object(GCloudClient, "_get_session", return_value=session):
+            store.mutate_pending(lambda d: d["queued_retries"].append({"job_id": 99}))
+
+        assert session.request.call_count == 6
+        last_call = session.request.call_args_list[-1]
+        assert last_call.kwargs["params"]["ifGenerationMatch"] == "2"
+
+        # Exhausting retries raises PoolStoreConflictError.
+        session.request.side_effect = [
+            _resp(200, {"generation": "3"}),
+            _resp(200, {"inflight_ops": [], "queued_retries": []}),
+            _resp(412, {}),
+        ]
+        with patch.object(GCloudClient, "_get_session", return_value=session):
+            with pytest.raises(PoolStoreConflictError):
+                store.mutate_pending(lambda d: None, max_attempts=1)

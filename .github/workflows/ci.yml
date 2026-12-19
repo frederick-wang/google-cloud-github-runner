@@ -57,6 +57,11 @@ jobs:
       - name: 🔍 Terraform Validate
         run: terraform validate
 
+      - name: 📋 Terraform Worker Init & Validate
+        run: |
+          terraform -chdir=worker init -backend=false
+          terraform -chdir=worker validate
+
       - name: 🔒 Setup TFLint
         uses: terraform-linters/setup-tflint@v6
         with:
