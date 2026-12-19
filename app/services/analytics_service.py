@@ -205,5 +205,29 @@ class AnalyticsService:
             if created_at > bucket["last_used_at"]:
                 bucket["last_used_at"] = created_at
 
+        meta_by_runner = {}
+        for item in events:
+            rn = item.get("runner_name")
+            if not rn:
+                continue
+            entry = meta_by_runner.setdefault(rn, {"template": "", "repo": "", "app_key": ""})
+            if not entry["template"] and item.get("template"):
+                entry["template"] = item["template"]
+            if not entry["repo"] and item.get("repo"):
+                entry["repo"] = item["repo"]
+            if not entry["app_key"] and item.get("app_key"):
+                entry["app_key"] = item["app_key"]
+
+        for item in events:
+            rn = item.get("runner_name")
+            if rn and rn in meta_by_runner:
+                ref = meta_by_runner[rn]
+                if not item.get("template") and ref["template"]:
+                    item["template"] = ref["template"]
+                if not item.get("repo") and ref["repo"]:
+                    item["repo"] = ref["repo"]
+                if not item.get("app_key") and ref["app_key"]:
+                    item["app_key"] = ref["app_key"]
+
         by_pool = sorted(stats.values(), key=lambda row: row["pool_key"])
         return {"by_pool": by_pool, "recent": events[:limit]}
