@@ -1,0 +1,727 @@
+<!DOCTYPE html>
+<html lang="{{ lang }}" data-lang="{{ lang }}" dir="{{ lang_dir }}">
+
+{% macro help_mark(tip_key) -%}
+<span class="help-mark" role="button" tabindex="0" aria-label="{{ t('aria.help') }}" data-aria-label="aria.help"
+    data-tip="{{ tip_key }}"><svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="8" cy="8" r="6.25"/><path d="M6.2 6.3a1.9 1.9 0 0 1 3.6.6c0 1.2-1.8 1.4-1.8 2.5"/><circle cx="8" cy="11.7" r="0.6" fill="currentColor" stroke="none"/></svg></span>
+{%- endmacro %}
+
+{% set outcome_classes = {'created': 'state-standby', 'completed': 'state-active', 'failover': 'state-cooldown', 'failed': 'state-error'} %}
+{% set vm_status_classes = {'running': 'state-active', 'provisioning': 'state-standby', 'staging': 'state-standby', 'stopping': 'state-paused', 'terminated': 'state-paused', 'stopped': 'state-paused', 'suspending': 'state-paused', 'suspended': 'state-paused', 'repairing': 'state-cooldown'} %}
+
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <meta name="robots" content="noindex, nofollow">
+    <link rel="stylesheet" href="{{ url_for('static', filename='css/default.css') }}">
+    <title>{{ t('app.title') }}</title>
+</head>
+
+<body class="admin-body"
+    data-csrf="{{ csrf_token }}"
+    data-state-url="{{ url_for('admin.api_state') }}"
+    data-preflight-url="{{ url_for('admin.preflight_pool') }}"
+    data-manifest-url="{{ url_for('admin.create_app_manifest') }}"
+    data-delete-url="{{ url_for('admin.delete_instance') }}"
+    data-cp-project="{{ control_plane_project }}"
+    data-cp-region="{{ control_plane_region }}"
+    data-cp-sa="{{ control_plane_sa }}"
+    data-is-persistent="{{ '1' if is_persistent else '0' }}">
+    <main class="container container-wide">
+        <header class="admin-header">
+            <div class="header-title-group">
+                <h1 data-i18n="app.title">{{ t('app.title') }}</h1>
+                <div class="header-metrics">
+                    <span class="metric" id="metric-active-wrap">
+                        <span data-i18n="metric.active">{{ t('metric.active') }}</span>
+                        <strong id="metric-active" class="metric-val">{{ active_count }}</strong>
+                    </span>
+                    <span class="metric" id="metric-pending-wrap">
+                        <span data-i18n="metric.pending">{{ t('metric.pending') }}</span>
+                        <strong id="metric-pending" class="metric-val">{{ pending_count }}</strong>
+                        {{ help_mark('help.pending') }}
+                    </span>
+                    <span class="metric metric-sync" id="sync-age"
+                        data-i18n="sync.just_now">{{ t('sync.just_now') }}</span>
+                </div>
+            </div>
+
+            <div class="admin-toolbar">
+                <div class="toolbar-group">
+                    <button type="button" id="auto-refresh-toggle" class="btn-ghost btn-active"
+                        data-tip="tip.auto_refresh">
+                        <span class="live-dot" aria-hidden="true"></span>
+                        <span id="auto-refresh-label" data-i18n="nav.auto_10s">{{ t('nav.auto_10s') }}</span>
+                    </button>
+                    <button type="button" id="manual-refresh-btn" class="btn-ghost btn-icon"
+                        aria-label="{{ t('aria.refresh') }}" data-aria-label="aria.refresh"
+                        data-tip="tip.manual_refresh">
+                        <svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M13.5 8a5.5 5.5 0 1 1-1.4-3.7"/><path d="M13.5 2.5v2.7h-2.7"/></svg>
+                    </button>
+                </div>
+
+                <div class="toolbar-group">
+                    <form method="post" action="{{ url_for('admin.toggle_analytics') }}" class="inline-form">
+                        <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+                        <button type="submit" id="analytics-toggle-btn" class="btn-ghost {{ 'btn-active' if analytics_enabled else '' }}"
+                            data-tip="tip.analytics_toggle">
+                            <span data-i18n="nav.analytics_prefix">{{ t('nav.analytics_prefix') }}</span>
+                            <span id="analytics-state-text"
+                                data-i18n="{{ 'nav.on' if analytics_enabled else 'nav.off' }}">{{ t('nav.on' if analytics_enabled else 'nav.off') }}</span>
+                        </button>
+                    </form>
+                    <form method="post" action="{{ url_for('admin.trigger_reconcile') }}" class="inline-form">
+                        <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+                        <button type="submit" class="btn-ghost"
+                            data-i18n="nav.reconcile"
+                            data-tip="tip.reconcile">{{ t('nav.reconcile') }}</button>
+                    </form>
+                </div>
+
+                <div class="toolbar-group">
+                    <div class="ui-select" id="lang-select" data-select-kind="lang">
+                        <button type="button" class="btn-ghost ui-select-trigger" id="lang-select-trigger"
+                            aria-haspopup="listbox" aria-expanded="false" aria-controls="lang-select-menu"
+                            data-tip="tip.lang_select">
+                            <svg class="ui-select-icon" viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="8" cy="8" r="6.25"/><path d="M1.75 8h12.5"/><path d="M8 1.75c1.7 1.9 2.6 4 2.6 6.25S9.7 12.35 8 14.25C6.3 12.35 5.4 10.25 5.4 8S6.3 3.65 8 1.75Z"/></svg>
+                            <span class="ui-select-value" id="lang-select-label">{{ lang_label }}</span>
+                            <svg class="ui-select-chevron" viewBox="0 0 16 16" width="12" height="12" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4.25 6.25 8 10l3.75-3.75"/></svg>
+                        </button>
+                        <div class="ui-select-menu" id="lang-select-menu" role="listbox" tabindex="-1" hidden>
+                            {% for item in languages %}
+                            <button type="button" class="ui-select-option" role="option"
+                                data-value="{{ item.code }}" lang="{{ item.code }}"
+                                aria-selected="{{ 'true' if item.code == lang else 'false' }}">
+                                <span class="ui-select-option-label">{{ item.label }}</span>
+                                <svg class="ui-select-check" viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3.5 8.5 6.5 11.5 12.5 4.75"/></svg>
+                            </button>
+                            {% endfor %}
+                        </div>
+                    </div>
+                    <form method="post" action="{{ url_for('admin.logout') }}" class="inline-form">
+                        <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+                        <button type="submit" class="btn-ghost"
+                            data-i18n="nav.sign_out"
+                            data-tip="tip.sign_out">{{ t('nav.sign_out') }}</button>
+                    </form>
+                </div>
+            </div>
+        </header>
+
+        {% with messages = get_flashed_messages(with_categories=true) %}
+        {% if messages %}
+        <div class="flash-stack">
+            {% for category, msg in messages %}
+            <div class="flash flash-{{ category }}">
+                <span class="flash-text">{{ msg }}</span>
+                {% if 'gcloud firestore databases create' in msg %}
+                <button type="button" class="btn-ghost btn-xs copy-btn" data-copy-text="{{ firestore_setup_cmd }}"
+                    data-i18n="flash.copy_firestore_cmd"
+                    data-tip="tip.copy_firestore_cmd">{{ t('flash.copy_firestore_cmd') }}</button>
+                {% endif %}
+            </div>
+            {% endfor %}
+        </div>
+        {% endif %}
+        {% endwith %}
+
+        <section class="panel-section panel-section-first">
+            <div class="section-bar">
+                <div class="section-title-group">
+                    <h2 data-i18n="section.worker_pools">{{ t('section.worker_pools') }}</h2>
+                    <span id="dirty-badge" class="pill state-cooldown" hidden
+                        data-i18n="dirty.badge">{{ t('dirty.badge') }}</span>
+                </div>
+                {% if is_persistent %}
+                <div class="section-actions">
+                    <button type="button" id="discard-pools-btn" class="btn-ghost btn-sm" hidden
+                        data-i18n="btn.discard"
+                        data-tip="tip.discard">{{ t('btn.discard') }}</button>
+                    <button type="submit" form="pools-edit-form" id="save-pools-btn" class="btn-success btn-sm"
+                        data-i18n="btn.save_changes"
+                        data-tip="tip.save_changes">{{ t('btn.save_changes') }}</button>
+                    <button type="button" id="open-add-pool-btn" class="btn-ghost btn-sm" aria-haspopup="dialog"
+                        data-i18n="btn.add_pool"
+                        data-tip="tip.add_pool">{{ t('btn.add_pool') }}</button>
+                </div>
+                {% endif %}
+            </div>
+
+            <form id="pools-edit-form" method="post" action="{{ url_for('admin.save_pools') }}">
+                <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+                <input type="hidden" name="expected_generation" id="pools-generation-input" value="{{ generation }}">
+                <div class="table-scroll">
+                    <table class="data-table data-table-responsive" id="pools-table">
+                        <thead>
+                            <tr>
+                                <th>
+                                    <span data-i18n="col.pool">{{ t('col.pool') }}</span>
+                                    {{ help_mark('help.pool_key') }}
+                                </th>
+                                <th data-i18n="col.project">{{ t('col.project') }}</th>
+                                <th>
+                                    <span data-i18n="col.zones">{{ t('col.zones') }}</span>
+                                    {{ help_mark('help.pool_zones') }}
+                                </th>
+                                <th class="num">
+                                    <span data-i18n="col.cpu">{{ t('col.cpu') }}</span>
+                                    {{ help_mark('help.pool_cpu') }}
+                                </th>
+                                <th class="num">
+                                    <span data-i18n="col.ssd">{{ t('col.ssd') }}</span>
+                                    {{ help_mark('help.pool_ssd') }}
+                                </th>
+                                <th>
+                                    <span data-i18n="col.templates">{{ t('col.templates') }}</span>
+                                    {{ help_mark('help.pool_templates') }}
+                                </th>
+                                <th class="num">
+                                    <span data-i18n="col.weight">{{ t('col.weight') }}</span>
+                                    {{ help_mark('help.pool_weight') }}
+                                </th>
+                                <th>
+                                    <span data-i18n="col.state">{{ t('col.state') }}</span>
+                                    {{ help_mark('help.pool_state') }}
+                                </th>
+                                <th class="actions"></th>
+                            </tr>
+                        </thead>
+                        <tbody>
+                            {% for row in pool_rows %}
+                            <tr data-pool-row="{{ row.pool.key }}">
+                                <td class="mono cell-strong" data-label-key="col.pool" data-label="{{ t('col.pool') }}"><span class="ltr-token">{{ row.pool.key }}</span></td>
+                                <td class="mono" data-label-key="col.project" data-label="{{ t('col.project') }}"><span class="ltr-token">{{ row.pool.project_id }}</span></td>
+                                <td data-label-key="col.zones" data-label="{{ t('col.zones') }}">
+                                    <input type="text" name="zones_{{ row.pool.key }}"
+                                        value="{{ row.pool.zones | join(', ') }}"
+                                        data-initial="{{ row.pool.zones | join(', ') }}"
+                                        {% if not is_persistent %}readonly{% endif %}
+                                        data-tip="tip.pool_zones_input"
+                                        data-vars='{{ {"key": row.pool.key} | tojson }}'
+                                        class="cell-input cell-zones pool-editable ltr-input">
+                                </td>
+                                <td class="num mono" data-label-key="col.cpu" data-label="{{ t('col.cpu') }}"><span class="ltr-token" data-pool-cpu="{{ row.pool.key }}">{{ row.cpu_text }}</span></td>
+                                <td class="num mono" data-label-key="col.ssd" data-label="{{ t('col.ssd') }}"><span class="ltr-token" data-pool-ssd="{{ row.pool.key }}">{{ row.ssd_text }}</span></td>
+                                <td data-label-key="col.templates" data-label="{{ t('col.templates') }}">
+                                    <input type="text" name="templates_{{ row.pool.key }}"
+                                        value="{{ row.pool.allowed_templates | join(', ') }}"
+                                        data-initial="{{ row.pool.allowed_templates | join(', ') }}"
+                                        placeholder="*"
+                                        {% if not is_persistent %}readonly{% endif %}
+                                        data-tip="tip.pool_templates_input"
+                                        data-vars='{{ {"key": row.pool.key} | tojson }}'
+                                        class="cell-input cell-templates pool-editable ltr-input">
+                                </td>
+                                <td class="num" data-label-key="col.weight" data-label="{{ t('col.weight') }}">
+                                    <input type="number" name="weight_{{ row.pool.key }}"
+                                        value="{{ row.pool.weight }}"
+                                        data-initial="{{ row.pool.weight }}"
+                                        min="0" max="1000"
+                                        {% if not is_persistent %}readonly{% endif %}
+                                        data-tip="tip.pool_weight_input"
+                                        class="cell-input cell-weight num pool-editable">
+                                </td>
+                                <td data-label-key="col.state" data-label="{{ t('col.state') }}">
+                                    <span class="pill {{ row.state_class }}" data-pool-state="{{ row.pool.key }}"
+                                        data-state-code="{{ row.state_code }}"
+                                        data-cooldown-rem="{{ row.cooldown_rem }}"
+                                        data-i18n="pool.state.{{ row.state_code }}"
+                                        {% if row.state_code == 'cooldown' %}data-vars='{{ {"sec": row.cooldown_rem} | tojson }}'{% endif %}>{{ t('pool.state.' + row.state_code, sec=row.cooldown_rem) }}</span>
+                                </td>
+                                <td class="actions" data-label-key="col.actions" data-label="{{ t('col.actions') }}">
+                                    <button type="submit" formaction="{{ url_for('admin.check_pool', key=row.pool.key) }}"
+                                        formnovalidate
+                                        class="btn-link"
+                                        data-i18n="btn.check"
+                                        data-tip="tip.pool_check"
+                                        data-vars='{{ {"key": row.pool.key} | tojson }}'>{{ t('btn.check') }}</button>
+                                    {% if is_persistent %}
+                                    {% set needs_resume = row.pool.archived or not row.pool.enabled %}
+                                    <button type="submit" formaction="{{ url_for('admin.toggle_pool', key=row.pool.key) }}"
+                                        formnovalidate
+                                        class="btn-link"
+                                        data-pool-toggle="{{ row.pool.key }}"
+                                        data-i18n="{{ 'btn.resume' if needs_resume else 'btn.pause' }}"
+                                        data-tip="{{ 'tip.pool_resume' if needs_resume else 'tip.pool_pause' }}"
+                                        data-vars='{{ {"key": row.pool.key} | tojson }}'>{{ t('btn.resume' if needs_resume else 'btn.pause') }}</button>
+                                    {% set archiving = row.vm_count > 0 %}
+                                    <button type="submit" formaction="{{ url_for('admin.remove_pool', key=row.pool.key) }}"
+                                        formnovalidate
+                                        class="btn-link btn-danger-link"
+                                        data-pool-remove="{{ row.pool.key }}"
+                                        data-confirm="{{ 'confirm.archive_pool' if archiving else 'confirm.remove_pool' }}"
+                                        data-confirm-danger="1"
+                                        data-i18n="{{ 'btn.archive' if archiving else 'btn.remove' }}"
+                                        data-tip="{{ 'tip.pool_archive' if archiving else 'tip.pool_remove' }}"
+                                        data-vars='{{ {"key": row.pool.key} | tojson }}'>{{ t('btn.archive' if archiving else 'btn.remove') }}</button>
+                                    {% endif %}
+                                </td>
+                            </tr>
+                            {% else %}
+                            <tr>
+                                <td colspan="9" class="empty-row" data-i18n="empty.pools">{{ t('empty.pools') }}</td>
+                            </tr>
+                            {% endfor %}
+                        </tbody>
+                    </table>
+                </div>
+            </form>
+        </section>
+
+        <section class="panel-section">
+            <div class="section-bar">
+                <div class="section-title-group">
+                    <h2 data-i18n="section.github_apps">{{ t('section.github_apps') }}</h2>
+                    {{ help_mark('help.github_apps') }}
+                </div>
+                <div class="section-actions">
+                    <button type="button" class="btn-ghost btn-sm copy-btn"
+                        data-copy-text="jobs:&#10;  build:&#10;    runs-on: gcp-mid  # gcp-slim (2c/4G) | gcp-mid (4c/16G) | gcp-std (8c/32G)"
+                        data-i18n="btn.copy_workflow"
+                        data-tip="tip.copy_workflow">{{ t('btn.copy_workflow') }}</button>
+                    {% if can_manage_apps %}
+                    <button type="button" id="open-add-app-btn" class="btn-ghost btn-sm" aria-haspopup="dialog"
+                        data-i18n="btn.connect_app"
+                        data-tip="tip.connect_app">{{ t('btn.connect_app') }}</button>
+                    {% endif %}
+                </div>
+            </div>
+
+            <div class="table-scroll">
+                <table class="data-table data-table-responsive" id="apps-table">
+                    <thead>
+                        <tr>
+                            <th>
+                                <span data-i18n="col.app">{{ t('col.app') }}</span>
+                                {{ help_mark('help.app_key') }}
+                            </th>
+                            <th class="num" data-i18n="col.app_id">{{ t('col.app_id') }}</th>
+                            <th class="num">
+                                <span data-i18n="col.installation">{{ t('col.installation') }}</span>
+                                {{ help_mark('help.app_installation') }}
+                            </th>
+                            <th>
+                                <span data-i18n="col.webhook">{{ t('col.webhook') }}</span>
+                                {{ help_mark('help.app_webhook') }}
+                            </th>
+                            <th data-i18n="col.state">{{ t('col.state') }}</th>
+                            <th class="actions"></th>
+                        </tr>
+                    </thead>
+                    <tbody>
+                        {% for app in github_apps %}
+                        <tr>
+                            <td class="mono cell-strong" data-label-key="col.app" data-label="{{ t('col.app') }}"><span class="ltr-token">{{ app.key }}</span></td>
+                            <td class="num mono" data-label-key="col.app_id" data-label="{{ t('col.app_id') }}"><span class="ltr-token">{{ app.app_id or '—' }}</span></td>
+                            <td class="num mono" data-label-key="col.installation" data-label="{{ t('col.installation') }}"><span class="ltr-token">{{ app.installation_id or '—' }}</span></td>
+                            <td class="mono" data-label-key="col.webhook" data-label="{{ t('col.webhook') }}">
+                                <span class="webhook-inline">
+                                    <span class="webhook-url ltr-token">{{ app.webhook_url }}</span>
+                                    <button type="button" class="btn-link copy-btn" data-copy-text="{{ app.webhook_url }}"
+                                        data-i18n="btn.copy"
+                                        data-tip="tip.copy_webhook">{{ t('btn.copy') }}</button>
+                                </span>
+                            </td>
+                            <td data-label-key="col.state" data-label="{{ t('col.state') }}">
+                                <span class="pill {{ 'state-active' if app.ready else 'state-cooldown' }}"
+                                    data-i18n="{{ 'app.state.ready' if app.ready else 'app.state.pending' }}">{{ t('app.state.ready' if app.ready else 'app.state.pending') }}</span>
+                            </td>
+                            <td class="actions" data-label-key="col.actions" data-label="{{ t('col.actions') }}">
+                                <form method="post" action="{{ url_for('admin.check_github_app', app_key=app.key) }}" class="inline-form">
+                                    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+                                    <button type="submit" class="btn-link"
+                                        data-i18n="{{ 'btn.check' if app.ready else 'btn.sync' }}"
+                                        data-tip="{{ 'tip.app_check' if app.ready else 'tip.app_sync' }}"
+                                        data-vars='{{ {"key": app.key} | tojson }}'>{{ t('btn.check' if app.ready else 'btn.sync') }}</button>
+                                </form>
+                                {% if app.manage_url %}
+                                <a href="{{ app.manage_url }}" target="_blank" rel="noopener noreferrer" class="btn-link"
+                                    data-i18n="btn.manage_repos"
+                                    data-tip="tip.app_manage_repos"
+                                    data-vars='{{ {"key": app.key} | tojson }}'>{{ t('btn.manage_repos') }}</a>
+                                {% endif %}
+                                {% if can_manage_apps and github_apps|length > 1 %}
+                                <form method="post" action="{{ url_for('admin.remove_github_app', app_key=app.key) }}" class="inline-form">
+                                    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+                                    <button type="submit" class="btn-link btn-danger-link"
+                                        data-confirm="confirm.remove_app"
+                                        data-confirm-danger="1"
+                                        data-i18n="btn.remove"
+                                        data-tip="tip.app_remove"
+                                        data-vars='{{ {"key": app.key} | tojson }}'>{{ t('btn.remove') }}</button>
+                                </form>
+                                {% endif %}
+                            </td>
+                        </tr>
+                        {% else %}
+                        <tr>
+                            <td colspan="6" class="empty-row" data-i18n="empty.apps">{{ t('empty.apps') }}</td>
+                        </tr>
+                        {% endfor %}
+                    </tbody>
+                </table>
+            </div>
+        </section>
+
+        <section class="panel-section">
+            <div class="section-bar">
+                <h2 data-i18n="section.active_instances">{{ t('section.active_instances') }}</h2>
+            </div>
+            <div class="table-scroll">
+                <table class="data-table data-table-responsive" id="instances-table">
+                    <thead>
+                        <tr>
+                            <th data-i18n="col.instance">{{ t('col.instance') }}</th>
+                            <th data-i18n="col.pool_short">{{ t('col.pool_short') }}</th>
+                            <th data-i18n="col.zone">{{ t('col.zone') }}</th>
+                            <th data-i18n="col.template">{{ t('col.template') }}</th>
+                            <th data-i18n="col.repo">{{ t('col.repo') }}</th>
+                            <th data-i18n="col.app_short">{{ t('col.app_short') }}</th>
+                            <th data-i18n="col.status">{{ t('col.status') }}</th>
+                            <th class="num" data-i18n="col.age">{{ t('col.age') }}</th>
+                            <th class="actions"></th>
+                        </tr>
+                    </thead>
+                    <tbody id="instances-tbody">
+                        {% for vm in instances %}
+                        {% set st_low = (vm.status or 'running') | lower %}
+                        {% set st_known = st_low in vm_status_classes %}
+                        <tr>
+                            <td class="mono" data-label-key="col.instance" data-label="{{ t('col.instance') }}"><span class="ltr-token">{{ vm.name }}</span></td>
+                            <td class="mono" data-label-key="col.pool_short" data-label="{{ t('col.pool_short') }}"><span class="ltr-token">{{ vm.pool_key }}</span></td>
+                            <td class="mono" data-label-key="col.zone" data-label="{{ t('col.zone') }}"><span class="ltr-token">{{ vm.zone }}</span></td>
+                            <td class="mono" data-label-key="col.template" data-label="{{ t('col.template') }}"><span class="ltr-token">{{ vm.labels.get('gha-runner', '—') }}</span></td>
+                            <td class="mono" data-label-key="col.repo" data-label="{{ t('col.repo') }}"><span class="ltr-token">{{ vm.labels.get('gha-owner', '') }}{{ '/' if vm.labels.get('gha-owner') else '' }}{{ vm.labels.get('gha-repo', '—') }}</span></td>
+                            <td class="mono" data-label-key="col.app_short" data-label="{{ t('col.app_short') }}"><span class="ltr-token">{{ vm.labels.get('gha-app', 'default') }}</span></td>
+                            <td data-label-key="col.status" data-label="{{ t('col.status') }}">
+                                <span class="pill{% if st_known %} {{ vm_status_classes[st_low] }}{% endif %}"
+                                    {% if st_known %}data-i18n="vm.status.{{ st_low }}"{% endif %}>{{ t('vm.status.' + st_low) if st_known else vm.status }}</span>
+                            </td>
+                            <td class="num mono" data-label-key="col.age" data-label="{{ t('col.age') }}"><span class="ltr-token">{{ vm.age }}</span></td>
+                            <td class="actions" data-label-key="col.action" data-label="{{ t('col.action') }}">
+                                <form method="post" action="{{ url_for('admin.delete_instance') }}" class="inline-form">
+                                    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+                                    <input type="hidden" name="pool_key" value="{{ vm.pool_key }}">
+                                    <input type="hidden" name="zone" value="{{ vm.zone }}">
+                                    <input type="hidden" name="instance_name" value="{{ vm.name }}">
+                                    <button type="submit" class="btn-link btn-danger-link"
+                                        data-confirm="confirm.delete_instance"
+                                        data-confirm-danger="1"
+                                        data-i18n="btn.delete"
+                                        data-tip="tip.delete_instance"
+                                        data-vars='{{ {"name": vm.name, "zone": vm.zone} | tojson }}'>{{ t('btn.delete') }}</button>
+                                </form>
+                            </td>
+                        </tr>
+                        {% else %}
+                        <tr>
+                            <td colspan="9" class="empty-row" data-i18n="empty.instances">{{ t('empty.instances') }}</td>
+                        </tr>
+                        {% endfor %}
+                    </tbody>
+                </table>
+            </div>
+        </section>
+
+        <section class="panel-section" id="analytics-section" {% if not analytics_enabled %}hidden{% endif %}>
+            <div class="section-bar">
+                <h2 data-i18n="section.analytics">{{ t('section.analytics') }}</h2>
+            </div>
+            <div id="analytics-error-box" class="flash flash-error" {% if not analytics_error %}hidden{% endif %}>{{ analytics_error or '' }}</div>
+
+            <div class="table-scroll">
+                <table class="data-table data-table-responsive" id="analytics-pool-table">
+                    <thead>
+                        <tr>
+                            <th data-i18n="col.pool_short">{{ t('col.pool_short') }}</th>
+                            <th class="num" data-i18n="col.created">{{ t('col.created') }}</th>
+                            <th class="num" data-i18n="col.completed">{{ t('col.completed') }}</th>
+                            <th class="num">
+                                <span data-i18n="col.failover">{{ t('col.failover') }}</span>
+                                {{ help_mark('help.failover') }}
+                            </th>
+                            <th class="num" data-i18n="col.failed">{{ t('col.failed') }}</th>
+                            <th class="num" data-i18n="col.last_used">{{ t('col.last_used') }}</th>
+                        </tr>
+                    </thead>
+                    <tbody id="analytics-pool-tbody">
+                        {% if analytics_summary and analytics_summary.by_pool %}
+                        {% for row in analytics_summary.by_pool %}
+                        <tr>
+                            <td class="mono" data-label-key="col.pool_short" data-label="{{ t('col.pool_short') }}"><span class="ltr-token">{{ row.pool_key }}</span></td>
+                            <td class="num mono" data-label-key="col.created" data-label="{{ t('col.created') }}"><span class="ltr-token">{{ row.created }}</span></td>
+                            <td class="num mono" data-label-key="col.completed" data-label="{{ t('col.completed') }}"><span class="ltr-token">{{ row.completed }}</span></td>
+                            <td class="num mono" data-label-key="col.failover" data-label="{{ t('col.failover') }}"><span class="ltr-token">{{ row.failover }}</span></td>
+                            <td class="num mono" data-label-key="col.failed" data-label="{{ t('col.failed') }}"><span class="ltr-token">{{ row.failed }}</span></td>
+                            <td class="num mono" data-label-key="col.last_used" data-label="{{ t('col.last_used') }}">
+                                {% if row.last_used_at %}<time class="ltr-token" datetime="{{ row.last_used_at }}" data-local-ts="{{ row.last_used_at }}">{{ row.last_used_at[:19].replace('T', ' ') }} UTC</time>{% else %}<span class="ltr-token">—</span>{% endif %}
+                            </td>
+                        </tr>
+                        {% endfor %}
+                        {% else %}
+                        <tr>
+                            <td colspan="6" class="empty-row" data-i18n="empty.analytics_pool">{{ t('empty.analytics_pool') }}</td>
+                        </tr>
+                        {% endif %}
+                    </tbody>
+                </table>
+            </div>
+
+            <div class="table-scroll data-table-spaced">
+                <table class="data-table data-table-responsive" id="analytics-recent-table">
+                    <thead>
+                        <tr>
+                            <th data-i18n="col.time">{{ t('col.time') }}</th>
+                            <th data-i18n="col.pool_short">{{ t('col.pool_short') }}</th>
+                            <th data-i18n="col.zone">{{ t('col.zone') }}</th>
+                            <th data-i18n="col.template">{{ t('col.template') }}</th>
+                            <th data-i18n="col.repo">{{ t('col.repo') }}</th>
+                            <th data-i18n="col.outcome">{{ t('col.outcome') }}</th>
+                            <th data-i18n="col.reason">{{ t('col.reason') }}</th>
+                        </tr>
+                    </thead>
+                    <tbody id="analytics-recent-tbody">
+                        {% if analytics_summary and analytics_summary.recent %}
+                        {% for ev in analytics_summary.recent %}
+                        {% set out_key = (ev.outcome or '') | lower %}
+                        {% set out_known = out_key in outcome_classes %}
+                        <tr>
+                            <td class="mono" data-label-key="col.time" data-label="{{ t('col.time') }}">
+                                {% if ev.created_at %}<time class="ltr-token" datetime="{{ ev.created_at }}" data-local-ts="{{ ev.created_at }}">{{ ev.created_at[:19].replace('T', ' ') }} UTC</time>{% else %}<span class="ltr-token">—</span>{% endif %}
+                            </td>
+                            <td class="mono" data-label-key="col.pool_short" data-label="{{ t('col.pool_short') }}"><span class="ltr-token">{{ ev.pool_key or '—' }}</span></td>
+                            <td class="mono" data-label-key="col.zone" data-label="{{ t('col.zone') }}"><span class="ltr-token">{{ ev.zone or '—' }}</span></td>
+                            <td class="mono" data-label-key="col.template" data-label="{{ t('col.template') }}"><span class="ltr-token">{{ ev.template or '—' }}</span></td>
+                            <td class="mono" data-label-key="col.repo" data-label="{{ t('col.repo') }}"><span class="ltr-token">{{ ev.repo or '—' }}</span></td>
+                            <td data-label-key="col.outcome" data-label="{{ t('col.outcome') }}">
+                                <span class="pill {{ outcome_classes.get(out_key, '') }}"
+                                    {% if out_known %}data-i18n="outcome.{{ out_key }}"{% endif %}>{{ t('outcome.' + out_key) if out_known else (ev.outcome or '—') }}</span>
+                            </td>
+                            <td class="mono" data-label-key="col.reason" data-label="{{ t('col.reason') }}"><span class="ltr-token">{{ ev.reason or '' }}</span></td>
+                        </tr>
+                        {% endfor %}
+                        {% else %}
+                        <tr>
+                            <td colspan="7" class="empty-row" data-i18n="empty.analytics_recent">{{ t('empty.analytics_recent') }}</td>
+                        </tr>
+                        {% endif %}
+                    </tbody>
+                </table>
+            </div>
+        </section>
+    </main>
+
+    {% if is_persistent %}
+    <dialog id="add-pool-dialog" class="ui-dialog ui-dialog-lg" aria-labelledby="add-pool-dialog-title">
+        <div class="ui-dialog-surface">
+            <div class="ui-dialog-header">
+                <div class="dialog-title-group">
+                    <h3 id="add-pool-dialog-title" data-i18n="dialog.add_pool_title">{{ t('dialog.add_pool_title') }}</h3>
+                    {{ help_mark('help.keyless_iam') }}
+                </div>
+                <div class="dialog-header-right">
+                    <span class="mono sa-chip ltr-token" id="cp-sa-chip">{{ control_plane_sa }}</span>
+                    <button type="button" class="btn-ghost btn-icon ui-dialog-close" data-dialog-close aria-label="{{ t('aria.close') }}" data-aria-label="aria.close"
+                        data-tip="tip.close_dialog">
+                        <svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 4l8 8M12 4l-8 8"/></svg>
+                    </button>
+                </div>
+            </div>
+
+            <div class="ui-dialog-body">
+                <form id="add-pool-form" method="post" action="{{ url_for('admin.add_pool') }}">
+                    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+                    <div class="onboarding-fields">
+                        <div class="field-group">
+                            <div class="field-label">
+                                <label for="new-key-input" data-i18n="field.pool_key">{{ t('field.pool_key') }}</label>
+                                {{ help_mark('help.new_key') }}
+                            </div>
+                            <input type="text" id="new-key-input" name="new_key" required placeholder="p3"
+                                data-tip="tip.new_key" class="cell-input ltr-input">
+                        </div>
+                        <div class="field-group field-grow">
+                            <div class="field-label">
+                                <label for="new-project-input" data-i18n="field.worker_project">{{ t('field.worker_project') }}</label>
+                                {{ help_mark('help.new_project') }}
+                            </div>
+                            <input type="text" id="new-project-input" name="new_project_id" required placeholder="my-worker-project-id"
+                                data-tip="tip.new_project" class="cell-input ltr-input">
+                        </div>
+                        <div class="field-group field-grow">
+                            <div class="field-label">
+                                <label for="new-zones-input" data-i18n="field.zones">{{ t('field.zones') }}</label>
+                                {{ help_mark('help.new_zones') }}
+                            </div>
+                            <input type="text" id="new-zones-input" name="new_zones" required
+                                value="{{ control_plane_region }}-a, {{ control_plane_region }}-b, {{ control_plane_region }}-c"
+                                data-tip="tip.new_zones" class="cell-input ltr-input">
+                        </div>
+                        <div class="field-group">
+                            <div class="field-label">
+                                <label for="new-templates-input" data-i18n="field.templates">{{ t('field.templates') }}</label>
+                                {{ help_mark('help.new_templates') }}
+                            </div>
+                            <input type="text" id="new-templates-input" name="new_templates" placeholder="*"
+                                data-tip="tip.new_templates" class="cell-input ltr-input">
+                        </div>
+                        <div class="field-group field-narrow">
+                            <div class="field-label">
+                                <label for="new-weight-input" data-i18n="field.initial_weight">{{ t('field.initial_weight') }}</label>
+                                {{ help_mark('help.new_weight') }}
+                            </div>
+                            <input type="number" id="new-weight-input" name="new_weight" value="50" min="0" max="1000"
+                                data-tip="tip.new_weight" class="cell-input num">
+                        </div>
+                    </div>
+
+                    <div class="onboarding-steps">
+                        <div class="step-card">
+                            <div class="step-head">
+                                <span class="step-title" data-i18n="step.enable_api">{{ t('step.enable_api') }}</span>
+                                <button type="button" id="copy-step1-btn" class="btn-ghost btn-xs copy-btn" data-copy-target="snippet-step1" disabled
+                                    data-i18n="btn.copy"
+                                    data-tip="tip.copy_step1">{{ t('btn.copy') }}</button>
+                            </div>
+                            <pre class="code-block"><code id="snippet-step1"></code></pre>
+                        </div>
+
+                        <div class="step-card">
+                            <div class="step-head">
+                                <span class="step-title" data-i18n="step.terraform_worker">{{ t('step.terraform_worker') }}</span>
+                                <button type="button" id="copy-step2-btn" class="btn-ghost btn-xs copy-btn" data-copy-target="snippet-step2" disabled
+                                    data-i18n="btn.copy"
+                                    data-tip="tip.copy_step2">{{ t('btn.copy') }}</button>
+                            </div>
+                            <pre class="code-block"><code id="snippet-step2"></code></pre>
+                        </div>
+                    </div>
+
+                    <div class="preflight-results" id="preflight-results" aria-live="polite"></div>
+                </form>
+            </div>
+
+            <div class="ui-dialog-footer">
+                <button type="button" class="btn-ghost btn-sm" data-dialog-close
+                    data-i18n="btn.cancel" data-tip="tip.cancel_dialog">{{ t('btn.cancel') }}</button>
+                <div class="ui-dialog-actions">
+                    <button type="button" id="preflight-btn" class="btn-ghost btn-sm"
+                        data-i18n="btn.test_connection"
+                        data-tip="tip.test_connection">{{ t('btn.test_connection') }}</button>
+                    <button type="submit" form="add-pool-form" id="add-pool-submit" class="btn-success btn-sm"
+                        data-i18n="btn.verify_add_pool"
+                        data-tip="tip.verify_add_pool">{{ t('btn.verify_add_pool') }}</button>
+                </div>
+            </div>
+        </div>
+    </dialog>
+    {% endif %}
+
+    {% if can_manage_apps %}
+    <dialog id="add-app-dialog" class="ui-dialog ui-dialog-md" aria-labelledby="add-app-dialog-title">
+        <div class="ui-dialog-surface">
+            <div class="ui-dialog-header">
+                <div class="dialog-title-group">
+                    <h3 id="add-app-dialog-title" data-i18n="dialog.add_app_title">{{ t('dialog.add_app_title') }}</h3>
+                    {{ help_mark('help.app_manifest') }}
+                </div>
+                <button type="button" class="btn-ghost btn-icon ui-dialog-close" data-dialog-close aria-label="{{ t('aria.close') }}" data-aria-label="aria.close"
+                    data-tip="tip.close_dialog">
+                    <svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 4l8 8M12 4l-8 8"/></svg>
+                </button>
+            </div>
+
+            <div class="ui-dialog-body ui-dialog-body-stack">
+                <form id="add-app-form" class="dialog-form-stack">
+                    <div class="field-group">
+                        <div class="field-label">
+                            <label for="app-key-input" data-i18n="field.app_key">{{ t('field.app_key') }}</label>
+                            {{ help_mark('help.new_app_key') }}
+                        </div>
+                        <input type="text" id="app-key-input" required placeholder="org2"
+                            data-tip="tip.new_app_key" class="cell-input ltr-input">
+                    </div>
+
+                    <div class="field-group">
+                        <div class="field-label">
+                            <span id="app-target-label" data-i18n="field.account_type">{{ t('field.account_type') }}</span>
+                            {{ help_mark('help.app_target') }}
+                        </div>
+                        <div class="ui-select ui-select-field" id="app-target-select" data-select-kind="field">
+                            <input type="hidden" id="app-target-input" name="target_type" value="org">
+                            <button type="button" class="cell-input ui-select-trigger ui-select-trigger-field"
+                                id="app-target-select-trigger"
+                                aria-labelledby="app-target-label app-target-select-value"
+                                aria-haspopup="listbox" aria-expanded="false" aria-controls="app-target-select-menu"
+                                data-tip="tip.app_target">
+                                <span class="ui-select-value" id="app-target-select-value" data-i18n="app.target_org">{{ t('app.target_org') }}</span>
+                                <svg class="ui-select-chevron" viewBox="0 0 16 16" width="12" height="12" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4.25 6.25 8 10l3.75-3.75"/></svg>
+                            </button>
+                            <div class="ui-select-menu" id="app-target-select-menu" role="listbox" tabindex="-1" hidden>
+                                <button type="button" class="ui-select-option" role="option" data-value="org" aria-selected="true">
+                                    <span class="ui-select-option-label" data-i18n="app.target_org">{{ t('app.target_org') }}</span>
+                                    <svg class="ui-select-check" viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3.5 8.5 6.5 11.5 12.5 4.75"/></svg>
+                                </button>
+                                <button type="button" class="ui-select-option" role="option" data-value="user" aria-selected="false">
+                                    <span class="ui-select-option-label" data-i18n="app.target_user">{{ t('app.target_user') }}</span>
+                                    <svg class="ui-select-check" viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3.5 8.5 6.5 11.5 12.5 4.75"/></svg>
+                                </button>
+                            </div>
+                        </div>
+                    </div>
+
+                    <div class="field-group" id="app-org-field">
+                        <div class="field-label">
+                            <label for="app-org-input" data-i18n="field.org_name">{{ t('field.org_name') }}</label>
+                            {{ help_mark('help.app_org') }}
+                        </div>
+                        <input type="text" id="app-org-input" required placeholder="my-github-org"
+                            data-tip="tip.app_org" class="cell-input ltr-input">
+                    </div>
+
+                    <div id="add-app-error" class="preflight-results" aria-live="polite"></div>
+                </form>
+            </div>
+
+            <div class="ui-dialog-footer">
+                <button type="button" class="btn-ghost btn-sm" data-dialog-close
+                    data-i18n="btn.cancel" data-tip="tip.cancel_dialog">{{ t('btn.cancel') }}</button>
+                <div class="ui-dialog-actions">
+                    <button type="submit" form="add-app-form" id="app-manifest-submit" class="btn-success btn-sm"
+                        data-i18n="btn.create_install_github"
+                        data-tip="tip.create_install_github">{{ t('btn.create_install_github') }}</button>
+                </div>
+            </div>
+        </div>
+    </dialog>
+    {% endif %}
+
+    <dialog id="confirm-dialog" class="ui-dialog ui-dialog-sm" aria-labelledby="confirm-dialog-title">
+        <div class="ui-dialog-surface">
+            <div class="ui-dialog-header">
+                <h3 id="confirm-dialog-title" data-i18n="dialog.confirm_title">{{ t('dialog.confirm_title') }}</h3>
+                <button type="button" class="btn-ghost btn-icon ui-dialog-close" data-dialog-close aria-label="{{ t('aria.close') }}" data-aria-label="aria.close"
+                    data-tip="tip.close_dialog">
+                    <svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 4l8 8M12 4l-8 8"/></svg>
+                </button>
+            </div>
+            <div class="ui-dialog-body">
+                <p id="confirm-dialog-message" class="confirm-dialog-msg"></p>
+            </div>
+            <div class="ui-dialog-footer">
+                <button type="button" id="confirm-cancel-btn" class="btn-ghost btn-sm" data-dialog-close
+                    data-i18n="btn.cancel" data-tip="tip.cancel_dialog">{{ t('btn.cancel') }}</button>
+                <div class="ui-dialog-actions">
+                    <button type="button" id="confirm-accept-btn" class="btn-danger btn-sm"
+                        data-i18n="btn.confirm">{{ t('btn.confirm') }}</button>
+                </div>
+            </div>
+        </div>
+    </dialog>
+
+    <div id="ui-tooltip" class="ui-tooltip" role="tooltip" popover="manual" hidden></div>
+    <script id="i18n-catalog" type="application/json">{{ i18n_catalog | tojson }}</script>
+    <script src="{{ url_for('static', filename='js/admin.js') }}" defer></script>
+</body>
+
+</html>

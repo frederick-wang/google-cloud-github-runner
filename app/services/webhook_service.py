@@ -11,6 +11,7 @@ import time
 from app.clients import GCloudClient, GitHubClient
 from app.clients.gcloud_client import GCEApiError
 from app.clients.github_client import match_runner_label
+from app.services.analytics_service import AnalyticsService
 from app.services.app_registry import build_github_client, is_multi_app_configured, load_github_apps
 from app.services.pool_service import (
     PoolStore,
@@ -108,7 +109,9 @@ class WebhookService:
             return {"action": "ignored", "runner_name": None}
 
         if action == "completed":
-            runner_name = self._handle_completed_job(workflow_job, delivery_id=delivery_id)
+            runner_name = self._handle_completed_job(
+                workflow_job, delivery_id=delivery_id, repo_name=repo_name
+            )
             return {"action": "deleted", "runner_name": runner_name}
 
         return {"action": "ignored", "runner_name": None}
@@ -131,6 +134,14 @@ class WebhookService:
                 cleanup_error,
                 delivery_id,
             )
+
+    def _emit_analytics(self, **event):
+        if not self.pool_store.is_persistent or not self.pool_store.is_analytics_enabled():
+            return
+        try:
+            AnalyticsService().record_event(event)
+        except Exception as e:
+            logger.warning("Analytics event emission failed: %s", e)
 
     def _record_cooldown_if_capacity_error(self, err, project_id, zone):
         if isinstance(err, GCEApiError):
@@ -297,10 +308,31 @@ class WebhookService:
                             active_app_key,
                             job_id,
                         )
+                self._emit_analytics(
+                    pool_key=pool.key,
+                    project_id=pool.project_id,
+                    zone=zone,
+                    template=template_name,
+                    repo=repo_name or "",
+                    app_key=active_app_key,
+                    runner_name=created_name,
+                    outcome="created",
+                )
                 return created_name
             except Exception as e:
                 self._safe_delete_jit_runner(active_gh, runner_id, scope, delivery_id)
                 self._record_cooldown_if_capacity_error(e, pool.project_id, zone)
+                self._emit_analytics(
+                    pool_key=pool.key,
+                    project_id=pool.project_id,
+                    zone=zone,
+                    template=template_name,
+                    repo=repo_name or "",
+                    app_key=active_app_key,
+                    runner_name=instance_name,
+                    outcome="failover",
+                    reason=getattr(e, "reason", str(e)[:80]),
+                )
                 logger.warning(
                     "Pool %s (%s/%s) failed for %s: %s; trying next pool. delivery_id: %s",
                     pool.key,
@@ -596,9 +628,11 @@ class WebhookService:
                     )
         return total_booting, total_running
 
-    def _handle_completed_job(self, workflow_job, delivery_id=None):
+    def _handle_completed_job(self, workflow_job, delivery_id=None, repo_name=None):
         """Delete the ephemeral GCE VM for a completed workflow job."""
         runner_name = workflow_job.get("runner_name")
+        template_name = match_runner_label(workflow_job.get("labels") or []) or ""
+        effective_repo = repo_name or ""
         logger.info("Job completed. Cleaning up runner: %s, delivery_id: %s", runner_name, delivery_id)
 
         if not runner_name:
@@ -631,6 +665,16 @@ class WebhookService:
                             ignore_not_found=True,
                         )
                         if deleted:
+                            self._emit_analytics(
+                                pool_key=pool.key,
+                                project_id=pool.project_id,
+                                zone=zone,
+                                template=template_name,
+                                repo=effective_repo,
+                                app_key=self.app_key,
+                                runner_name=runner_name,
+                                outcome="completed",
+                            )
                             return runner_name
                     except Exception as e:
                         logger.error(
@@ -661,6 +705,16 @@ class WebhookService:
                         ignore_not_found=True,
                     )
                     if deleted:
+                        self._emit_analytics(
+                            pool_key=pool.key,
+                            project_id=pool.project_id,
+                            zone=zone,
+                            template=template_name,
+                            repo=effective_repo,
+                            app_key=self.app_key,
+                            runner_name=runner_name,
+                            outcome="completed",
+                        )
                         return runner_name
                 except Exception as e:
                     logger.error(

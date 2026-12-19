@@ -1,0 +1,2246 @@
+{
+  "languages": [
+    {
+      "code": "zh",
+      "label": "简体中文",
+      "dir": "ltr"
+    },
+    {
+      "code": "en",
+      "label": "English",
+      "dir": "ltr"
+    },
+    {
+      "code": "fr",
+      "label": "Français",
+      "dir": "ltr"
+    },
+    {
+      "code": "ru",
+      "label": "Русский",
+      "dir": "ltr"
+    },
+    {
+      "code": "es",
+      "label": "Español",
+      "dir": "ltr"
+    },
+    {
+      "code": "ja",
+      "label": "日本語",
+      "dir": "ltr"
+    },
+    {
+      "code": "ar",
+      "label": "العربية",
+      "dir": "rtl"
+    }
+  ],
+  "strings": {
+    "app.title": {
+      "zh": "Runner 资源池",
+      "en": "Runner Pool",
+      "fr": "Pool de Runners",
+      "ru": "Пул раннеров",
+      "es": "Pool de Runners",
+      "ja": "Runner プール",
+      "ar": "مجموعة المشغّلات"
+    },
+    "login.locked": {
+      "zh": "请配置与 GOOGLE_CLOUD_PROJECT 不同的 ADMIN_PASSWORD 后再登录。",
+      "en": "Set ADMIN_PASSWORD (distinct from GOOGLE_CLOUD_PROJECT) to enable sign-in.",
+      "fr": "Définissez ADMIN_PASSWORD (différent de GOOGLE_CLOUD_PROJECT) pour activer la connexion.",
+      "ru": "Задайте ADMIN_PASSWORD (отличный от GOOGLE_CLOUD_PROJECT), чтобы включить вход.",
+      "es": "Configure ADMIN_PASSWORD (distinto de GOOGLE_CLOUD_PROJECT) para habilitar el inicio de sesión.",
+      "ja": "ログインを有効にするには、GOOGLE_CLOUD_PROJECT と異なる ADMIN_PASSWORD を設定してください。",
+      "ar": "قم بتعيين ADMIN_PASSWORD (مختلف عن GOOGLE_CLOUD_PROJECT) لتفعيل تسجيل الدخول."
+    },
+    "login.password_placeholder": {
+      "zh": "管理密码",
+      "en": "Password",
+      "fr": "Mot de passe",
+      "ru": "Пароль",
+      "es": "Contraseña",
+      "ja": "管理パスワード",
+      "ar": "كلمة المرور"
+    },
+    "login.sign_in": {
+      "zh": "登录",
+      "en": "Sign in",
+      "fr": "Connexion",
+      "ru": "Войти",
+      "es": "Iniciar sesión",
+      "ja": "ログイン",
+      "ar": "تسجيل الدخول"
+    },
+    "login.invalid_password": {
+      "zh": "密码错误",
+      "en": "Invalid password",
+      "fr": "Mot de passe incorrect",
+      "ru": "Неверный пароль",
+      "es": "Contraseña incorrecta",
+      "ja": "パスワードが正しくありません",
+      "ar": "كلمة المرور غير صحيحة"
+    },
+    "login.too_many_attempts": {
+      "zh": "尝试次数过多，请稍后再试",
+      "en": "Too many attempts",
+      "fr": "Trop de tentatives",
+      "ru": "Слишком много попыток",
+      "es": "Demasiados intentos",
+      "ja": "試行回数が多すぎます",
+      "ar": "محاولات كثيرة جداً"
+    },
+    "tip.login_password": {
+      "zh": "输入已配置的 ADMIN_PASSWORD 管理密码",
+      "en": "Enter the configured ADMIN_PASSWORD to unlock pool controls",
+      "fr": "Saisissez le mot de passe ADMIN_PASSWORD configuré",
+      "ru": "Введите настроенный пароль ADMIN_PASSWORD",
+      "es": "Introduzca la contraseña ADMIN_PASSWORD configurada",
+      "ja": "設定済みの ADMIN_PASSWORD を入力してください",
+      "ar": "أدخل كلمة مرور ADMIN_PASSWORD المُعدة لفتح لوحة التحكم"
+    },
+    "tip.login_submit": {
+      "zh": "验证密码并进入 Runner 资源池管理面板",
+      "en": "Authenticate and open the Runner Pool dashboard",
+      "fr": "S'authentifier et ouvrir le tableau de bord",
+      "ru": "Войти и открыть панель управления пулом",
+      "es": "Autenticarse y abrir el panel de control",
+      "ja": "認証して Runner プール管理画面を開きます",
+      "ar": "التحقق من الهوية وفتح لوحة تحكم المشغّلات"
+    },
+    "tip.lang_select": {
+      "zh": "切换界面显示语言\n支持中文、英语、法语、俄语、西班牙语、日语与阿拉伯语",
+      "en": "Switch interface language\nSupports Chinese, English, French, Russian, Spanish, Japanese, and Arabic",
+      "fr": "Changer la langue de l'interface\nPrend en charge 7 langues (dont l'arabe en RTL)",
+      "ru": "Выбрать язык интерфейса\nДоступно 7 языков (включая арабский RTL)",
+      "es": "Cambiar el idioma de la interfaz\nAdmite 7 idiomas (incluido árabe RTL)",
+      "ja": "表示言語を切り替えます\n中国語・英語・フランス語・ロシア語・スペイン語・日本語・アラビア語に対応",
+      "ar": "تبديل لغة الواجهة\nيدعم العربية (من اليمين إلى اليسار) و6 لغات أخرى"
+    },
+    "metric.active": {
+      "zh": "运行中",
+      "en": "Active",
+      "fr": "Actifs",
+      "ru": "Активно",
+      "es": "Activos",
+      "ja": "稼働中",
+      "ar": "نشط"
+    },
+    "metric.pending": {
+      "zh": "排队中",
+      "en": "Pending",
+      "fr": "En attente",
+      "ru": "В очереди",
+      "es": "Pendientes",
+      "ja": "待機中",
+      "ar": "قيد الانتظار"
+    },
+    "help.pending": {
+      "zh": "当前尚未就绪的建机任务总数：\n• 进行中的 GCE 异步建机操作\n• 等待下一轮对账重试的排队作业",
+      "en": "Total tasks awaiting provisioning:\n• In-flight GCE create operations\n• Queued job retries awaiting the next reconcile pass",
+      "fr": "Tâches en attente de provisionnement :\n• Opérations GCE en cours\n• Tâches en file d'attente pour la prochaine réconciliation",
+      "ru": "Всего задач в ожидании запуска:\n• Активные операции создания GCE\n• Задания, ожидающие повторной сверки",
+      "es": "Tareas pendientes de aprovisionamiento:\n• Operaciones GCE en curso\n• Reintentos en cola para la próxima conciliación",
+      "ja": "プロビジョニング待ちの合計：\n• 実行中の GCE 作成操作\n• 次回リコンサイル待ちの待機ジョブ",
+      "ar": "إجمالي المهام قيد التجهيز:\n• عمليات إنشاء GCE الجارية\n• المهام المنتظرة لإعادة المحاولة في المزامنة التالية"
+    },
+    "sync.just_now": {
+      "zh": "刚刚更新",
+      "en": "Just updated",
+      "fr": "À l'instant",
+      "ru": "Только что",
+      "es": "Recién actualizado",
+      "ja": "たった今更新",
+      "ar": "تم التحديث للتو"
+    },
+    "sync.ago": {
+      "zh": "{sec} 秒前更新",
+      "en": "Updated {sec}s ago",
+      "fr": "Mis à jour il y a {sec} s",
+      "ru": "Обновлено {sec} с назад",
+      "es": "Actualizado hace {sec} s",
+      "ja": "{sec} 秒前に更新",
+      "ar": "تم التحديث منذ {sec} ث"
+    },
+    "sync.expired": {
+      "zh": "登录已过期",
+      "en": "Session expired",
+      "fr": "Session expirée",
+      "ru": "Сессия истекла",
+      "es": "Sesión caducada",
+      "ja": "セッション期限切れ",
+      "ar": "انتهت الجلسة"
+    },
+    "sync.sign_in_again": {
+      "zh": "请重新登录",
+      "en": "Sign in again to resume",
+      "fr": "Reconnectez-vous",
+      "ru": "Войдите снова",
+      "es": "Inicie sesión de nuevo",
+      "ja": "再ログインしてください",
+      "ar": "سجّل الدخول مجدداً"
+    },
+    "nav.auto_10s": {
+      "zh": "自动 10s",
+      "en": "Auto 10s",
+      "fr": "Auto 10s",
+      "ru": "Авто 10с",
+      "es": "Auto 10s",
+      "ja": "自動 10秒",
+      "ar": "تلقائي 10ث"
+    },
+    "nav.auto_off": {
+      "zh": "自动关",
+      "en": "Auto Off",
+      "fr": "Auto Dés.",
+      "ru": "Авто выкл",
+      "es": "Auto No",
+      "ja": "自動オフ",
+      "ar": "إيقاف تلقائي"
+    },
+    "nav.analytics_prefix": {
+      "zh": "统计:",
+      "en": "Analytics:",
+      "fr": "Analytique :",
+      "ru": "Аналитика:",
+      "es": "Analítica:",
+      "ja": "統計:",
+      "ar": "التحليلات:"
+    },
+    "nav.on": {
+      "zh": "开",
+      "en": "On",
+      "fr": "Oui",
+      "ru": "Вкл",
+      "es": "Sí",
+      "ja": "オン",
+      "ar": "تشغيل"
+    },
+    "nav.off": {
+      "zh": "关",
+      "en": "Off",
+      "fr": "Non",
+      "ru": "Выкл",
+      "es": "No",
+      "ja": "オフ",
+      "ar": "إيقاف"
+    },
+    "nav.reconcile": {
+      "zh": "立即对账",
+      "en": "Reconcile",
+      "fr": "Réconcilier",
+      "ru": "Сверка",
+      "es": "Conciliar",
+      "ja": "即時同期",
+      "ar": "مزامنة الآن"
+    },
+    "nav.sign_out": {
+      "zh": "退出",
+      "en": "Sign out",
+      "fr": "Déconnexion",
+      "ru": "Выйти",
+      "es": "Salir",
+      "ja": "ログアウト",
+      "ar": "تسجيل الخروج"
+    },
+    "tip.auto_refresh": {
+      "zh": "开关 10 秒局部自动刷新\n编辑表格、打开弹窗或切到后台标签页时自动暂停\n保证不冲掉输入且不影响 Cloud Run 空闲缩容",
+      "en": "Toggle 10-second live refresh\nPauses automatically while editing, in dialogs, or when tab is hidden\nKeeps Cloud Run scale-to-zero intact",
+      "fr": "Activer/désactiver le rafraîchissement toutes les 10 s\nSe met en pause pendant l'édition, dans les fenêtres ou onglet masqué\nPréserve la mise à zéro de Cloud Run",
+      "ru": "Переключить автообновление каждые 10 с\nАвтоматически ставится на паузу при редактировании, в диалогах и в фоне\nНе мешает масштабированию Cloud Run до нуля",
+      "es": "Alternar actualización automática cada 10 s\nSe pausa al editar, abrir diálogos o cambiar de pestaña\nMantiene intacto el escalado a cero de Cloud Run",
+      "ja": "10秒ごとの自動更新を切り替えます\n編集中・ダイアログ表示中・バックグラウンド時は自動一時停止\nCloud Run のゼロスケールを妨げません",
+      "ar": "تبديل التحديث التلقائي كل 10 ثوانٍ\nيتوقف تلقائياً أثناء التعديل أو فتح النوافذ أو إخفاء التبويب\nيحافظ على التوسع الصفري في Cloud Run"
+    },
+    "tip.manual_refresh": {
+      "zh": "立即拉取最新配额、运行中 VM 与统计数据",
+      "en": "Refresh live quotas, VMs, and analytics right now",
+      "fr": "Actualiser immédiatement quotas, VM et analytique",
+      "ru": "Немедленно обновить квоты, ВМ и аналитику",
+      "es": "Actualizar ahora cuotas, VMs y analítica",
+      "ja": "クォータ・稼働中 VM・統計を今すぐ再取得",
+      "ar": "تحديث الحصص والأجهزة الافتراضية والتحليلات الآن"
+    },
+    "tip.analytics_toggle": {
+      "zh": "开关可选的 Firestore 调度统计\n所有算力池事件由控制面统一写入自身免费层 (default) 库\n后续 Worker 项目无需单独开通 Firestore",
+      "en": "Toggle optional Firestore analytics\nAll pool events are written centrally to the control-plane free-tier (default) DB\nSecondary worker projects need no Firestore setup",
+      "fr": "Activer/désactiver les statistiques Firestore\nÉcrites dans la base gratuite (default) du plan de contrôle\nAucune configuration requise sur les projets worker",
+      "ru": "Включить/выключить аналитику Firestore\nСобытия всех пулов пишутся в бесплатную БД (default) управляющего проекта\nДополнительные проекты не требуют Firestore",
+      "es": "Activar/desactivar la analítica en Firestore\nTodos los eventos se guardan en la BD gratuita (default) del plano de control\nLos proyectos worker no requieren Firestore",
+      "ja": "任意の Firestore 統計を切り替えます\n全プールのイベントはコントロールプレーン無料枠 (default) に集約\nワーカープロジェクト側の設定は不要です",
+      "ar": "تبديل تحليلات Firestore الاختيارية\nتُكتب أحداث جميع المجموعات في قاعدة (default) المجانية لمشروع التحكم\nمشاريع العمال لا تحتاج لإعداد Firestore"
+    },
+    "tip.reconcile": {
+      "zh": "立即扫描所有已接入 GitHub App 的排队作业并补建缺失的 Runner VM",
+      "en": "Immediately sweep queued GitHub jobs across all configured Apps and spawn missing runner VMs",
+      "fr": "Analyser les jobs GitHub en attente et démarrer les VM manquantes",
+      "ru": "Проверить очередь задач GitHub по всем App и создать недостающие ВМ",
+      "es": "Revisar trabajos en cola de todas las GitHub Apps y crear VMs faltantes",
+      "ja": "全 GitHub App の待機ジョブを即時スキャンし、不足分の VM を起動します",
+      "ar": "فحص جميع مهام GitHub المنتظرة وإنشاء الأجهزة الافتراضية المفقودة فوراً"
+    },
+    "tip.sign_out": {
+      "zh": "清除当前管理会话并返回登录页",
+      "en": "Clear the current admin session and return to sign-in",
+      "fr": "Fermer la session administrateur et revenir à la connexion",
+      "ru": "Завершить текущую сессию и вернуться на страницу входа",
+      "es": "Cerrar la sesión actual y volver al inicio de sesión",
+      "ja": "現在のセッションを破棄してログイン画面に戻ります",
+      "ar": "مسح جلسة الإدارة الحالية والعودة لصفحة الدخول"
+    },
+    "flash.copy_firestore_cmd": {
+      "zh": "复制开通命令",
+      "en": "Copy setup commands",
+      "fr": "Copier les commandes",
+      "ru": "Копировать команды",
+      "es": "Copiar comandos",
+      "ja": "設定コマンドをコピー",
+      "ar": "نسخ أوامر الإعداد"
+    },
+    "tip.copy_firestore_cmd": {
+      "zh": "复制完整的 Firestore API 开通、建库与 IAM 授权命令",
+      "en": "Copy the full Firestore API, database, and IAM setup commands",
+      "fr": "Copier les commandes complètes d'activation et IAM Firestore",
+      "ru": "Скопировать полные команды настройки API, БД и IAM для Firestore",
+      "es": "Copiar los comandos completos de API, BD e IAM para Firestore",
+      "ja": "Firestore API 有効化・DB 作成・IAM 付与コマンドをコピー",
+      "ar": "نسخ أوامر تفعيل Firestore وإنشاء القاعدة وصلاحيات IAM"
+    },
+    "section.worker_pools": {
+      "zh": "Worker 算力池",
+      "en": "Worker Pools",
+      "fr": "Pools de Workers",
+      "ru": "Пулы воркеров",
+      "es": "Pools de Workers",
+      "ja": "Worker プール",
+      "ar": "مجموعات العمال"
+    },
+    "dirty.badge": {
+      "zh": "有未保存修改 · 已暂停自动刷新",
+      "en": "Unsaved changes · auto-refresh paused",
+      "fr": "Modifications non enregistrées · pause auto",
+      "ru": "Есть несохранённые правки · автообновление на паузе",
+      "es": "Cambios sin guardar · auto-actualización en pausa",
+      "ja": "未保存の変更あり・自動更新一時停止中",
+      "ar": "تغييرات غير محفوظة · التحديث التلقائي متوقف مؤقتاً"
+    },
+    "btn.discard": {
+      "zh": "放弃修改",
+      "en": "Discard",
+      "fr": "Annuler",
+      "ru": "Сбросить",
+      "es": "Descartar",
+      "ja": "破棄",
+      "ar": "تجاهل"
+    },
+    "btn.save_changes": {
+      "zh": "保存更改",
+      "en": "Save changes",
+      "fr": "Enregistrer",
+      "ru": "Сохранить",
+      "es": "Guardar cambios",
+      "ja": "変更を保存",
+      "ar": "حفظ التغييرات"
+    },
+    "btn.add_pool": {
+      "zh": "+ 接入新池",
+      "en": "+ Add pool",
+      "fr": "+ Ajouter un pool",
+      "ru": "+ Добавить пул",
+      "es": "+ Añadir pool",
+      "ja": "+ プール追加",
+      "ar": "+ إضافة مجموعة"
+    },
+    "tip.discard": {
+      "zh": "放弃当前尚未保存的权重、可用区与模板修改",
+      "en": "Revert unsaved edits to weights, zones, and templates",
+      "fr": "Annuler les modifications locales non enregistrées",
+      "ru": "Отменить несохранённые изменения весов, зон и шаблонов",
+      "es": "Revertir los cambios sin guardar en pesos, zonas y plantillas",
+      "ja": "未保存の重み・ゾーン・テンプレート変更を元に戻します",
+      "ar": "التراجع عن التعديلات غير المحفوظة للأوزان والمناطق والقوالب"
+    },
+    "tip.save_changes": {
+      "zh": "将现有池子的权重、可用区与模板改动持久化保存到 GCS pools.json",
+      "en": "Persist weight, zone, and template edits to GCS pools.json",
+      "fr": "Enregistrer les modifications des pools dans GCS pools.json",
+      "ru": "Сохранить изменения весов, зон и шаблонов в GCS pools.json",
+      "es": "Guardar los cambios de pesos, zonas y plantillas en GCS pools.json",
+      "ja": "既存プールの重み・ゾーン・テンプレート変更を GCS pools.json へ保存",
+      "ar": "حفظ تعديلات الأوزان والمناطق والقوالب في GCS pools.json"
+    },
+    "tip.add_pool": {
+      "zh": "打开弹窗向导\n通过无密钥跨项目 IAM 接入新的 Google 账号 / GCP 项目",
+      "en": "Open guided modal dialog\nConnect another GCP project via keyless cross-project IAM",
+      "fr": "Ouvrir l'assistant modal\nConnecter un projet GCP via IAM sans clé",
+      "ru": "Открыть диалог подключения\nДобавить новый проект GCP через IAM без ключей",
+      "es": "Abrir asistente modal\nConectar otro proyecto GCP mediante IAM sin claves",
+      "ja": "接続ダイアログを開きます\nキーレス IAM で別 GCP プロジェクトを接続",
+      "ar": "فتح نافذة الإضافة\nربط مشروع GCP جديد عبر IAM بدون مفاتيح"
+    },
+    "col.pool": {
+      "zh": "池标识",
+      "en": "POOL",
+      "fr": "POOL",
+      "ru": "ПУЛ",
+      "es": "POOL",
+      "ja": "プール",
+      "ar": "المجموعة"
+    },
+    "col.pool_short": {
+      "zh": "池",
+      "en": "POOL",
+      "fr": "POOL",
+      "ru": "ПУЛ",
+      "es": "POOL",
+      "ja": "プール",
+      "ar": "المجموعة"
+    },
+    "col.project": {
+      "zh": "GCP 项目",
+      "en": "PROJECT",
+      "fr": "PROJET",
+      "ru": "ПРОЕКТ",
+      "es": "PROYECTO",
+      "ja": "GCP プロジェクト",
+      "ar": "المشروع"
+    },
+    "col.zones": {
+      "zh": "可用区",
+      "en": "ZONES",
+      "fr": "ZONES",
+      "ru": "ЗОНЫ",
+      "es": "ZONAS",
+      "ja": "ゾーン",
+      "ar": "المناطق"
+    },
+    "col.cpu": {
+      "zh": "CPU 配额",
+      "en": "CPU",
+      "fr": "CPU",
+      "ru": "CPU",
+      "es": "CPU",
+      "ja": "CPU",
+      "ar": "المعالج"
+    },
+    "col.ssd": {
+      "zh": "SSD (GB)",
+      "en": "SSD (GB)",
+      "fr": "SSD (Go)",
+      "ru": "SSD (ГБ)",
+      "es": "SSD (GB)",
+      "ja": "SSD (GB)",
+      "ar": "SSD (GB)"
+    },
+    "col.templates": {
+      "zh": "模板白名单",
+      "en": "TEMPLATES",
+      "fr": "MODÈLES",
+      "ru": "ШАБЛОНЫ",
+      "es": "PLANTILLAS",
+      "ja": "テンプレート",
+      "ar": "القوالب"
+    },
+    "col.weight": {
+      "zh": "分流权重",
+      "en": "WEIGHT",
+      "fr": "POIDS",
+      "ru": "ВЕС",
+      "es": "PESO",
+      "ja": "重み",
+      "ar": "الوزن"
+    },
+    "col.state": {
+      "zh": "状态",
+      "en": "STATE",
+      "fr": "ÉTAT",
+      "ru": "СОСТОЯНИЕ",
+      "es": "ESTADO",
+      "ja": "状態",
+      "ar": "الحالة"
+    },
+    "col.actions": {
+      "zh": "操作",
+      "en": "Actions",
+      "fr": "Actions",
+      "ru": "Действия",
+      "es": "Acciones",
+      "ja": "操作",
+      "ar": "إجراءات"
+    },
+    "col.action": {
+      "zh": "操作",
+      "en": "Action",
+      "fr": "Action",
+      "ru": "Действие",
+      "es": "Acción",
+      "ja": "操作",
+      "ar": "إجراء"
+    },
+    "help.pool_key": {
+      "zh": "简短小写池标识，会自动嵌入 Runner VM 名称\n例如 p1 → gcp-runner-p1-...\n任务完成时无需查库即可定位归属项目并自动删机",
+      "en": "Short lowercase pool ID embedded in runner VM names\nExample: p1 → gcp-runner-p1-...\nAllows stateless cleanup when jobs finish",
+      "fr": "Identifiant court en minuscules intégré au nom des VM\nExemple : p1 → gcp-runner-p1-...\nPermet la suppression sans état en fin de job",
+      "ru": "Короткий идентификатор пула в имени ВМ\nПример: p1 → gcp-runner-p1-...\nПозволяет удалять ВМ без обращения к БД",
+      "es": "Identificador corto incluido en el nombre de la VM\nEjemplo: p1 → gcp-runner-p1-...\nPermite eliminar la VM al terminar sin consultar BD",
+      "ja": "VM 名に埋め込まれる短い小文字 ID\n例: p1 → gcp-runner-p1-...\nジョブ完了時に DB なしで自動削除できます",
+      "ar": "معرّف قصير يُدمج في اسم الجهاز الافتراضي\nمثال: p1 ← gcp-runner-p1-...\nيتيح الحذف التلقائي عند انتهاء المهمة بدون قاعدة بيانات"
+    },
+    "help.pool_zones": {
+      "zh": "同一区域内的 GCE 可用区列表（逗号分隔）\n某区 Spot 缺货时冷却 90 秒，自动故障转移到下一区",
+      "en": "Same-region GCE zones tried in order\nOn Spot stockout, a zone cools down for 90s while traffic fails over to the next zone",
+      "fr": "Zones GCE d'une même région essayées dans l'ordre\nEn cas de rupture Spot, pause de 90 s et bascule vers la zone suivante",
+      "ru": "Зоны GCE одного региона через запятую\nПри нехватке Spot зона охлаждается на 90 с с переходом к следующей",
+      "es": "Zonas GCE de la misma región separadas por comas\nSi falta capacidad Spot, espera 90 s y cambia a la siguiente zona",
+      "ja": "同一リージョンの GCE ゾーン（カンマ区切り）\nSpot 在庫切れ時は 90 秒クールダウンし次ゾーンへ自動切替",
+      "ar": "مناطق GCE ضمن نفس الإقليم مفصولة بفواصل\nعند نفاد سعة Spot تهدأ المنطقة 90 ثانية وتنتقل تلقائياً للتالية"
+    },
+    "help.pool_cpu": {
+      "zh": "该项目实时 Compute Engine 全局 vCPU 已用 / 上限配额\n指标：CPUS_ALL_REGIONS",
+      "en": "Live Compute Engine global vCPU usage / limit\nMetric: CPUS_ALL_REGIONS",
+      "fr": "Utilisation / limite vCPU Compute Engine en direct\nMétrique : CPUS_ALL_REGIONS",
+      "ru": "Текущее использование / лимит vCPU Compute Engine\nМетрика: CPUS_ALL_REGIONS",
+      "es": "Uso / límite global de vCPU en Compute Engine\nMétrica: CPUS_ALL_REGIONS",
+      "ja": "Compute Engine グローバル vCPU 使用量 / 上限\nメトリクス: CPUS_ALL_REGIONS",
+      "ar": "الاستخدام والحد المباشر لأنوية vCPU في Compute Engine\nالمقياس: CPUS_ALL_REGIONS"
+    },
+    "help.pool_ssd": {
+      "zh": "该池所在区域的 SSD 磁盘已用 / 上限配额（GB）\n指标：SSD_TOTAL_GB",
+      "en": "Live regional SSD disk usage / limit (GB)\nMetric: SSD_TOTAL_GB",
+      "fr": "Utilisation / limite SSD régionale en Go\nMétrique : SSD_TOTAL_GB",
+      "ru": "Использование / лимит регионального SSD (ГБ)\nМетрика: SSD_TOTAL_GB",
+      "es": "Uso / límite regional de disco SSD (GB)\nMétrica: SSD_TOTAL_GB",
+      "ja": "リージョン SSD 使用量 / 上限（GB）\nメトリクス: SSD_TOTAL_GB",
+      "ar": "الاستخدام والحد الإقليمي لأقراص SSD بالجيجابايت\nالمقياس: SSD_TOTAL_GB"
+    },
+    "help.pool_templates": {
+      "zh": "可选的 runs-on 模板白名单（逗号分隔）\n例如：gcp-slim, gcp-mid\n留空或填 * 表示允许承接全部模板",
+      "en": "Optional runs-on template whitelist (comma-separated)\nExample: gcp-slim, gcp-mid\nLeave blank or * to allow all templates",
+      "fr": "Liste blanche de modèles runs-on (séparés par des virgules)\nExemple : gcp-slim, gcp-mid\nLaissez vide ou * pour tout autoriser",
+      "ru": "Белый список шаблонов runs-on через запятую\nПример: gcp-slim, gcp-mid\nПусто или * — разрешены все шаблоны",
+      "es": "Lista blanca opcional de plantillas runs-on\nEjemplo: gcp-slim, gcp-mid\nVacío o * permite todas las plantillas",
+      "ja": "許可する runs-on テンプレート一覧（カンマ区切り）\n例: gcp-slim, gcp-mid\n空欄または * ですべて許可",
+      "ar": "قائمة القوالب المسموح بها لـ runs-on مفصولة بفواصل\nمثال: gcp-slim, gcp-mid\nاتركه فارغاً أو * للسماح بالكل"
+    },
+    "help.pool_weight": {
+      "zh": "按比例分配作业的权重（1-1000）\n设为 0 表示备胎待命池：\n仅在所有正权重池配额满或冷却时才启用",
+      "en": "Proportional dispatch weight (1-1000)\nSet 0 for a Standby spillover pool:\nUsed only when all positive-weight pools are full or cooling down",
+      "fr": "Poids de répartition proportionnel (1-1000)\n0 = pool de secours (Veille) :\nUtilisé uniquement si les autres pools sont saturés",
+      "ru": "Вес распределения нагрузки (1-1000)\n0 = резервный пул:\nВключается только при исчерпании основных пулов",
+      "es": "Peso de reparto proporcional (1-1000)\n0 = pool de respaldo:\nSolo se usa cuando los demás están llenos o en espera",
+      "ja": "割り当て比率の重み（1-1000）\n0 = 待機用予備プール：\n他の正の重みプールが枯渇・冷却中の場合のみ使用",
+      "ar": "وزن التوزيع النسبي (1-1000)\n0 = مجموعة احتياطية:\nتُستخدم فقط عند امتلاء المجموعات الأساسية أو تهدئتها"
+    },
+    "help.pool_state": {
+      "zh": "运行中：按权重正常接单\n备胎待命：权重为 0，仅在溢出时兜底\n冷却中：满配额或 Spot 缺货后退避 90 秒\n已暂停：停接新单，旧 VM 跑完仍自动回收\n已归档：退役并等待活跃 VM 排空",
+      "en": "Active: weighted routing enabled\nStandby: weight 0 spillover only\nCooldown: 90s backoff after quota/Spot error\nPaused: no new jobs; running VMs still clean up\nArchived: retired while active VMs drain",
+      "fr": "Actif : routage pondéré normal\nVeille : secours (poids 0)\nRefroidissement : pause 90 s après erreur Spot/quota\nEn pause : aucun nouveau job, nettoyage conservé\nArchivé : retiré après vidage des VM actives",
+      "ru": "Активен: обычное распределение по весу\nРезерв: вес 0, только при переполнении\nОхлаждение: пауза 90 с после ошибки квот/Spot\nПауза: новые задачи не принимаются, старые очищаются\nАрхив: вывод из работы по завершении ВМ",
+      "es": "Activo: reparto ponderado normal\nRespaldo: peso 0 solo para desborde\nEnfriamiento: pausa de 90 s tras error de cuota/Spot\nPausado: sin nuevos trabajos; las VMs activas se limpian\nArchivado: retirado al vaciarse las VMs activas",
+      "ja": "稼働中：重みに従い通常割り当て\n待機：重み 0 の予備プール\n冷却中：クォータ/Spot 不足後 90 秒待機\n一時停止：新規停止・既存 VM は自動削除継続\nアーカイブ：稼働中 VM 終了後に退役",
+      "ar": "نشط: توجيه موزون طبيعي\nاحتياطي: وزن 0 للطوارئ فقط\nتهدئة: انتظار 90 ثانية بعد نفاد الحصة أو Spot\nمتوقف مؤقتاً: لا مهام جديدة مع استمرار تنظيف القديمة\nمؤرشف: متقاعد بانتظار إنهاء الأجهزة النشطة"
+    },
+    "tip.pool_zones_input": {
+      "zh": "为 {key} 配置同区域可用区，逗号分隔",
+      "en": "Comma-separated same-region zones for {key}",
+      "fr": "Zones de la même région pour {key} (séparées par des virgules)",
+      "ru": "Зоны одного региона для {key} через запятую",
+      "es": "Zonas de la misma región para {key} separadas por comas",
+      "ja": "{key} の同一リージョンゾーン（カンマ区切り）",
+      "ar": "مناطق نفس الإقليم لـ {key} مفصولة بفواصل"
+    },
+    "tip.pool_templates_input": {
+      "zh": "限制 {key} 允许承接的模板\n留空或填 * 表示不限制",
+      "en": "Allowed templates for {key}\nLeave empty or * for all",
+      "fr": "Modèles autorisés pour {key}\nVide ou * pour tous",
+      "ru": "Разрешённые шаблоны для {key}\nПусто или * — без ограничений",
+      "es": "Plantillas permitidas para {key}\nVacío o * permite todas",
+      "ja": "{key} が受け付けるテンプレート\n空欄または * で制限なし",
+      "ar": "القوالب المسموحة لـ {key}\nاتركه فارغاً أو * للسماح بالكل"
+    },
+    "tip.pool_weight_input": {
+      "zh": "分流权重\n0 = 备胎待命，1-1000 = 按比例分流",
+      "en": "Routing weight\n0 = Standby spillover, 1-1000 = weighted share",
+      "fr": "Poids de routage\n0 = secours, 1-1000 = part pondérée",
+      "ru": "Вес маршрутизации\n0 = резерв, 1-1000 = пропорциональная доля",
+      "es": "Peso de enrutamiento\n0 = respaldo, 1-1000 = reparto proporcional",
+      "ja": "割り当て重み\n0 = 待機用、1-1000 = 比例配分",
+      "ar": "وزن التوجيه\n0 = احتياطي، 1-1000 = حصة نسبية"
+    },
+    "pool.state.active": {
+      "zh": "运行中",
+      "en": "Active",
+      "fr": "Actif",
+      "ru": "Активен",
+      "es": "Activo",
+      "ja": "稼働中",
+      "ar": "نشط"
+    },
+    "pool.state.standby": {
+      "zh": "备胎待命",
+      "en": "Standby",
+      "fr": "Veille",
+      "ru": "Резерв",
+      "es": "Respaldo",
+      "ja": "待機",
+      "ar": "احتياطي"
+    },
+    "pool.state.cooldown": {
+      "zh": "冷却 {sec}s",
+      "en": "Cooldown {sec}s",
+      "fr": "Pause {sec}s",
+      "ru": "Пауза {sec}с",
+      "es": "Espera {sec}s",
+      "ja": "冷却 {sec}秒",
+      "ar": "تهدئة {sec}ث"
+    },
+    "pool.state.paused": {
+      "zh": "已暂停",
+      "en": "Paused",
+      "fr": "En pause",
+      "ru": "Пауза",
+      "es": "Pausado",
+      "ja": "一時停止",
+      "ar": "متوقف مؤقتاً"
+    },
+    "pool.state.archived": {
+      "zh": "已归档",
+      "en": "Archived",
+      "fr": "Archivé",
+      "ru": "Архив",
+      "es": "Archivado",
+      "ja": "アーカイブ",
+      "ar": "مؤرشف"
+    },
+    "btn.check": {
+      "zh": "自检",
+      "en": "Check",
+      "fr": "Tester",
+      "ru": "Проверить",
+      "es": "Probar",
+      "ja": "診断",
+      "ar": "فحص"
+    },
+    "btn.sync": {
+      "zh": "同步安装",
+      "en": "Sync",
+      "fr": "Synchroniser",
+      "ru": "Синхр.",
+      "es": "Sincronizar",
+      "ja": "同期",
+      "ar": "مزامنة"
+    },
+    "btn.pause": {
+      "zh": "暂停",
+      "en": "Pause",
+      "fr": "Pause",
+      "ru": "Пауза",
+      "es": "Pausar",
+      "ja": "一時停止",
+      "ar": "إيقاف مؤقت"
+    },
+    "btn.resume": {
+      "zh": "恢复",
+      "en": "Resume",
+      "fr": "Reprendre",
+      "ru": "Возобновить",
+      "es": "Reanudar",
+      "ja": "再開",
+      "ar": "استئناف"
+    },
+    "btn.archive": {
+      "zh": "归档",
+      "en": "Archive",
+      "fr": "Archiver",
+      "ru": "В архив",
+      "es": "Archivar",
+      "ja": "アーカイブ",
+      "ar": "أرشفة"
+    },
+    "btn.remove": {
+      "zh": "移除",
+      "en": "Remove",
+      "fr": "Retirer",
+      "ru": "Удалить",
+      "es": "Eliminar",
+      "ja": "削除",
+      "ar": "إزالة"
+    },
+    "btn.delete": {
+      "zh": "销毁",
+      "en": "Delete",
+      "fr": "Supprimer",
+      "ru": "Удалить",
+      "es": "Destruir",
+      "ja": "削除",
+      "ar": "حذف"
+    },
+    "btn.copy": {
+      "zh": "复制",
+      "en": "Copy",
+      "fr": "Copier",
+      "ru": "Копировать",
+      "es": "Copiar",
+      "ja": "コピー",
+      "ar": "نسخ"
+    },
+    "btn.copied": {
+      "zh": "已复制",
+      "en": "Copied",
+      "fr": "Copié",
+      "ru": "Скопировано",
+      "es": "Copiado",
+      "ja": "コピー済",
+      "ar": "تم النسخ"
+    },
+    "btn.manage_repos": {
+      "zh": "管理仓库",
+      "en": "Manage repos",
+      "fr": "Gérer les dépôts",
+      "ru": "Репозитории",
+      "es": "Gestionar repos",
+      "ja": "リポジトリ管理",
+      "ar": "إدارة المستودعات"
+    },
+    "btn.cancel": {
+      "zh": "取消",
+      "en": "Cancel",
+      "fr": "Annuler",
+      "ru": "Отмена",
+      "es": "Cancelar",
+      "ja": "キャンセル",
+      "ar": "إلغاء"
+    },
+    "btn.confirm": {
+      "zh": "确认",
+      "en": "Confirm",
+      "fr": "Confirmer",
+      "ru": "Подтвердить",
+      "es": "Confirmar",
+      "ja": "確認",
+      "ar": "تأكيد"
+    },
+    "tip.pool_check": {
+      "zh": "实测 {key} 的跨项目 IAM、配额读取、区域模板与可用区权限",
+      "en": "Live-test cross-project IAM, quota API, regional templates, and zone access for {key}",
+      "fr": "Tester IAM, quotas, modèles régionaux et zones pour {key}",
+      "ru": "Проверить IAM, квоты, региональные шаблоны и зоны для {key}",
+      "es": "Probar IAM, cuotas, plantillas regionales y zonas para {key}",
+      "ja": "{key} の IAM・クォータ・テンプレート・ゾーン権限を診断",
+      "ar": "اختبار صلاحيات IAM والحصص والقوالب والمناطق للمجموعة {key}"
+    },
+    "tip.pool_pause": {
+      "zh": "暂停向 {key} 派发新作业\n运行中 VM 不受影响，完成后自动回收",
+      "en": "Pause new dispatches to {key}\nRunning VMs finish normally and clean up",
+      "fr": "Mettre {key} en pause pour les nouveaux jobs\nLes VM actives se terminent normalement",
+      "ru": "Приостановить отправку новых задач в {key}\nТекущие ВМ завершатся штатно",
+      "es": "Pausar nuevos trabajos hacia {key}\nLas VMs activas terminan normalmente",
+      "ja": "{key} への新規割り当てを停止\n稼働中 VM は完了後に通常通り削除されます",
+      "ar": "إيقاف إرسال المهام الجديدة إلى {key}\nالأجهزة النشطة تكمل عملها وتُنظّف تلقائياً"
+    },
+    "tip.pool_resume": {
+      "zh": "恢复向 {key} 分配新作业",
+      "en": "Re-enable dispatching new jobs to {key}",
+      "fr": "Réactiver la répartition vers {key}",
+      "ru": "Возобновить отправку новых задач в {key}",
+      "es": "Reanudar el envío de trabajos hacia {key}",
+      "ja": "{key} への新規ジョブ割り当てを再開",
+      "ar": "إعادة تفعيل توجيه المهام الجديدة إلى {key}"
+    },
+    "tip.pool_archive": {
+      "zh": "{key} 当前有运行中 VM\n点击将安全归档并保留清理映射，不再接新单",
+      "en": "{key} currently has active VMs\nArchive safely while running VMs finish and auto-delete",
+      "fr": "{key} a des VM actives en cours\nArchiver en toute sécurité pendant que les VM actives se terminent",
+      "ru": "У {key} сейчас есть активные ВМ\nБезопасно архивировать, пока работающие ВМ завершатся и удалятся",
+      "es": "{key} tiene VMs activas en ejecución\nArchivar de forma segura mientras terminan y se eliminan automáticamente",
+      "ja": "{key} には稼働中 VM があります\n既存 VM の完了・自動削除を待ちつつ安全にアーカイブします",
+      "ar": "توجد أجهزة نشطة في {key} حالياً\nأرشفة آمنة مع إيقاف المهام الجديدة حتى تنتهي الأجهزة وتُحذف تلقائياً"
+    },
+    "tip.pool_remove": {
+      "zh": "从 pools.json 移除空闲池 {key}（当前无运行中 VM）",
+      "en": "Remove idle pool {key} from pools.json (0 active VMs)",
+      "fr": "Retirer le pool inactif {key} de pools.json",
+      "ru": "Удалить пустой пул {key} из pools.json",
+      "es": "Eliminar el pool inactivo {key} de pools.json",
+      "ja": "稼働中 VM のないプール {key} を pools.json から削除",
+      "ar": "إزالة المجموعة الخاملة {key} من pools.json"
+    },
+    "confirm.archive_pool": {
+      "zh": "确认归档工作池 {key}？现有运行中 VM 将正常跑完并自动回收。",
+      "en": "Archive pool {key}? Active VMs will finish and clean up automatically.",
+      "fr": "Archiver le pool {key} ? Les VM actives se termineront normalement.",
+      "ru": "Отправить пул {key} в архив? Активные ВМ завершатся и будут удалены.",
+      "es": "¿Archivar el pool {key}? Las VMs activas finalizarán y se limpiarán.",
+      "ja": "プール {key} をアーカイブしますか？稼働中の VM は完了後に自動削除されます。",
+      "ar": "أرشفة المجموعة {key}؟ ستنتهي الأجهزة النشطة وتُحذف تلقائياً."
+    },
+    "confirm.remove_pool": {
+      "zh": "确认从配置中移除工作池 {key}？",
+      "en": "Remove pool {key} from configuration?",
+      "fr": "Retirer le pool {key} de la configuration ?",
+      "ru": "Удалить пул {key} из конфигурации?",
+      "es": "¿Eliminar el pool {key} de la configuración?",
+      "ja": "プール {key} を設定から削除しますか？",
+      "ar": "إزالة المجموعة {key} من الإعدادات؟"
+    },
+    "empty.pools": {
+      "zh": "尚未配置任何 Worker 算力池",
+      "en": "No worker pools configured yet",
+      "fr": "Aucun pool configuré",
+      "ru": "Пулы воркеров пока не настроены",
+      "es": "Aún no hay pools configurados",
+      "ja": "Worker プールが未設定です",
+      "ar": "لم يتم إعداد أي مجموعات عمال بعد"
+    },
+    "dialog.add_pool_title": {
+      "zh": "接入新的 Worker 项目（无密钥 IAM）",
+      "en": "Connect Worker Project (Keyless IAM)",
+      "fr": "Connecter un projet Worker (IAM sans clé)",
+      "ru": "Подключить проект воркера (IAM без ключей)",
+      "es": "Conectar proyecto Worker (IAM sin claves)",
+      "ja": "Worker プロジェクトを接続（キーレス IAM）",
+      "ar": "ربط مشروع عامل جديد (IAM بدون مفاتيح)"
+    },
+    "help.keyless_iam": {
+      "zh": "全程无需生成或上传 JSON 私钥\n控制面服务账号通过跨项目 IAM 角色直接操作目标项目 VM：\n• roles/compute.instanceAdmin.v1\n• roles/iam.serviceAccountUser",
+      "en": "No service-account JSON key is created or uploaded\nThe control-plane service account authenticates directly via:\n• roles/compute.instanceAdmin.v1\n• roles/iam.serviceAccountUser",
+      "fr": "Aucune clé JSON n'est créée ni téléversée\nLe compte de service du plan de contrôle utilise :\n• roles/compute.instanceAdmin.v1\n• roles/iam.serviceAccountUser",
+      "ru": "JSON-ключи сервисных аккаунтов не создаются\nУправляющий аккаунт работает напрямую через IAM:\n• roles/compute.instanceAdmin.v1\n• roles/iam.serviceAccountUser",
+      "es": "No se crean ni suben claves JSON\nLa cuenta de servicio usa IAM directo:\n• roles/compute.instanceAdmin.v1\n• roles/iam.serviceAccountUser",
+      "ja": "JSON 秘密鍵の作成やアップロードは不要です\nコントロールプレーン SA が以下のロールで直接操作します：\n• roles/compute.instanceAdmin.v1\n• roles/iam.serviceAccountUser",
+      "ar": "لا حاجة لإنشاء أو رفع مفاتيح JSON\nيتصل حساب خدمة التحكم مباشرة عبر أدوار IAM:\n• roles/compute.instanceAdmin.v1\n• roles/iam.serviceAccountUser"
+    },
+    "field.pool_key": {
+      "zh": "池标识",
+      "en": "Pool Key",
+      "fr": "Clé du pool",
+      "ru": "Ключ пула",
+      "es": "Clave del pool",
+      "ja": "プール識別子",
+      "ar": "مفتاح المجموعة"
+    },
+    "field.worker_project": {
+      "zh": "目标 GCP Project ID",
+      "en": "Worker Project ID",
+      "fr": "ID du projet Worker",
+      "ru": "ID проекта воркера",
+      "es": "ID de proyecto Worker",
+      "ja": "対象 GCP Project ID",
+      "ar": "معرّف مشروع GCP"
+    },
+    "field.zones": {
+      "zh": "同区域可用区",
+      "en": "Zones",
+      "fr": "Zones",
+      "ru": "Зоны региона",
+      "es": "Zonas",
+      "ja": "同一リージョンゾーン",
+      "ar": "المناطق ضمن الإقليم"
+    },
+    "field.templates": {
+      "zh": "模板白名单",
+      "en": "Templates",
+      "fr": "Modèles",
+      "ru": "Шаблоны",
+      "es": "Plantillas",
+      "ja": "テンプレート",
+      "ar": "القوالب المسموحة"
+    },
+    "field.initial_weight": {
+      "zh": "初始权重",
+      "en": "Weight",
+      "fr": "Poids",
+      "ru": "Вес",
+      "es": "Peso",
+      "ja": "初期重み",
+      "ar": "الوزن الأولي"
+    },
+    "help.new_key": {
+      "zh": "1-12 位小写字母或数字简称（如 p3）\n会拼进 VM 名称 gcp-runner-p3-... 用于自动回收",
+      "en": "Short unique lowercase ID (1-12 chars, e.g. p3)\nEmbedded into VM names as gcp-runner-<key>-<id>",
+      "fr": "Identifiant court en minuscules (1-12 car., ex. p3)\nIntégré au nom des VM gcp-runner-<clé>-<id>",
+      "ru": "Короткий строчный ID (1-12 симв., напр. p3)\nВстраивается в имя ВМ gcp-runner-<ключ>-<id>",
+      "es": "ID corto en minúsculas (1-12 car., ej. p3)\nSe incrusta en los nombres gcp-runner-<clave>-<id>",
+      "ja": "1〜12 文字の小文字 ID（例: p3）\nVM 名 gcp-runner-p3-... に埋め込まれます",
+      "ar": "معرّف قصير بأحرف صغيرة (1-12 حرفاً مثل p3)\nيُدمج في اسم الجهاز gcp-runner-p3-..."
+    },
+    "help.new_project": {
+      "zh": "要接入的新 Google 账号名下的 GCP Project ID\n可在 Google Cloud 控制台顶部项目选择器中查看\n该项目的赠金将用于支付这里开出的 Spot VM",
+      "en": "GCP Project ID from the new Google account\nFound in the top project picker of Cloud Console\nThat project's credits will pay for Spot VMs launched here",
+      "fr": "ID du projet GCP du nouveau compte Google\nVisible dans le sélecteur en haut de Cloud Console\nLes crédits de ce projet paieront les VM Spot lancées ici",
+      "ru": "ID проекта GCP нового аккаунта Google\nУказан в верхнем меню Google Cloud Console\nКредиты этого проекта будут оплачивать запускаемые здесь Spot ВМ",
+      "es": "ID de proyecto GCP de la nueva cuenta de Google\nVisible en el selector superior de Cloud Console\nLos créditos de este proyecto pagarán las VMs Spot creadas aquí",
+      "ja": "接続する別 Google アカウントの GCP Project ID\nCloud Console 上部のプロジェクト選択で確認できます\nこのプロジェクトのクレジットで Spot VM の費用を負担します",
+      "ar": "معرّف مشروع GCP التابع لحساب Google الجديد\nتجد المعرّف في شريط اختيار المشروع أعلى Cloud Console\nسيُستخدم رصيد هذا المشروع لدفع تكلفة أجهزة Spot VM هنا"
+    },
+    "help.new_zones": {
+      "zh": "同一区域下的多个 GCE 可用区（逗号分隔）\n例如：asia-east2-a, asia-east2-b, asia-east2-c\n填多区可在单区 Spot 缺货时自动切换",
+      "en": "Comma-separated GCE zones in the same region\nExample: asia-east2-a, asia-east2-b, asia-east2-c\nMultiple zones prevent Spot stockouts from stalling CI",
+      "fr": "Zones GCE de la même région séparées par des virgules\nEx. : asia-east2-a, asia-east2-b, asia-east2-c\nPlusieurs zones évitent les pénuries Spot sur une seule zone",
+      "ru": "Зоны GCE одного региона через запятую\nПример: asia-east2-a, asia-east2-b, asia-east2-c\nНесколько зон защищают от нехватки Spot ВМ в одной зоне",
+      "es": "Zonas GCE de la misma región separadas por comas\nEj.: asia-east2-a, asia-east2-b, asia-east2-c\nVarias zonas evitan bloqueos si falta capacidad Spot en una zona",
+      "ja": "同一リージョンの複数 GCE ゾーン（カンマ区切り）\n例: asia-east2-a, asia-east2-b, asia-east2-c\n複数指定すると単一ゾーンの Spot 在庫切れを回避できます",
+      "ar": "عدة مناطق GCE ضمن نفس الإقليم مفصولة بفواصل\nمثال: asia-east2-a, asia-east2-b, asia-east2-c\nاستخدام عدة مناطق يمنع توقف المهام عند نفاد سعة Spot في منطقة واحدة"
+    },
+    "help.new_templates": {
+      "zh": "可选过滤项，限制此项目只承接特定 runs-on 规格\n留空或填 * 表示允许承接全部模板",
+      "en": "Optional filter limiting which runs-on labels run here\nLeave blank or * to allow all templates",
+      "fr": "Filtre optionnel des labels runs-on autorisés\nVide ou * pour tout autoriser",
+      "ru": "Фильтр допустимых шаблонов runs-on\nПусто или * — разрешить все шаблоны",
+      "es": "Filtro opcional de etiquetas runs-on permitidas\nVacío o * permite todas las plantillas",
+      "ja": "受け付ける runs-on テンプレートの制限（任意）\n空欄または * ですべて許可",
+      "ar": "تصفية اختيارية لقوالب runs-on المسموحة\nاتركه فارغاً أو * للسماح بكل القوالب"
+    },
+    "help.new_weight": {
+      "zh": "分流占比权重（1-1000）\n填 0 表示备胎待命池，仅在其他池满额或冷却时兜底",
+      "en": "Relative traffic share (1-1000)\nUse 0 for a Standby pool used only on spillover",
+      "fr": "Part relative du trafic (1-1000)\n0 = pool de secours uniquement",
+      "ru": "Относительная доля трафика (1-1000)\n0 = резервный пул на случай перегрузки",
+      "es": "Cuota relativa de tráfico (1-1000)\n0 = pool de respaldo ante saturación",
+      "ja": "トラフィック配分の重み（1-1000）\n0 = 他プール枯渇時のみ使う待機プール",
+      "ar": "الحصة النسبية للحمل (1-1000)\n0 = مجموعة احتياطية للطوارئ فقط"
+    },
+    "tip.new_key": {
+      "zh": "输入简短小写池标识，例如 p3",
+      "en": "Enter a short lowercase pool key, e.g. p3",
+      "fr": "Saisissez une clé courte en minuscules, ex. p3",
+      "ru": "Введите короткий ключ пула, например p3",
+      "es": "Introduzca una clave corta en minúsculas, ej. p3",
+      "ja": "短い小文字のプール ID を入力（例: p3）",
+      "ar": "أدخل مفتاحاً قصيراً بأحرف صغيرة مثل p3"
+    },
+    "tip.new_project": {
+      "zh": "输入后下方第 1、2 步命令会自动同步填入",
+      "en": "Step 1 and step 2 commands below update live as you type",
+      "fr": "Les commandes des étapes 1 et 2 se mettent à jour en direct",
+      "ru": "Команды шагов 1 и 2 ниже обновляются автоматически",
+      "es": "Los comandos de los pasos 1 y 2 se actualizan en tiempo real",
+      "ja": "入力すると下のステップ 1・2 のコマンドが自動更新されます",
+      "ar": "تتحدث أوامر الخطوتين 1 و2 تلقائياً أثناء الكتابة"
+    },
+    "tip.new_zones": {
+      "zh": "同区域可用区列表，逗号分隔",
+      "en": "Comma-separated zones in the same GCP region",
+      "fr": "Zones de la même région séparées par des virgules",
+      "ru": "Зоны одного региона через запятую",
+      "es": "Zonas de la misma región separadas por comas",
+      "ja": "同一リージョンのゾーン（カンマ区切り）",
+      "ar": "مناطق نفس الإقليم مفصولة بفواصل"
+    },
+    "tip.new_templates": {
+      "zh": "留空或 * 表示允许所有模板",
+      "en": "Leave blank or * for all templates",
+      "fr": "Vide ou * pour tous les modèles",
+      "ru": "Пусто или * — все шаблоны",
+      "es": "Vacío o * para todas las plantillas",
+      "ja": "空欄または * ですべてのテンプレートを許可",
+      "ar": "اتركه فارغاً أو * لجميع القوالب"
+    },
+    "tip.new_weight": {
+      "zh": "初始分流权重（0-1000）",
+      "en": "Initial routing weight (0-1000)",
+      "fr": "Poids initial (0-1000)",
+      "ru": "Начальный вес (0-1000)",
+      "es": "Peso inicial (0-1000)",
+      "ja": "初期重み（0-1000）",
+      "ar": "الوزن الأولي (0-1000)"
+    },
+    "step.enable_api": {
+      "zh": "1. 开通目标项目 API 并共享控制面镜像",
+      "en": "1. Enable APIs & share custom runner image",
+      "fr": "1. Activer les API et partager l'image runner",
+      "ru": "1. Включить API и открыть доступ к образу",
+      "es": "1. Habilitar APIs y compartir la imagen",
+      "ja": "1. API 有効化とカスタムイメージ共有",
+      "ar": "1. تفعيل واجهات API ومشاركة صورة المشغّل"
+    },
+    "step.terraform_worker": {
+      "zh": "2. 用 gcp/worker 初始化网络、无密钥 IAM 与区域模板",
+      "en": "2. Provision VPC, keyless IAM & templates via gcp/worker",
+      "fr": "2. Déployer VPC, IAM sans clé et modèles via gcp/worker",
+      "ru": "2. Развернуть VPC, IAM без ключей и шаблоны (gcp/worker)",
+      "es": "2. Desplegar VPC, IAM sin claves y plantillas (gcp/worker)",
+      "ja": "2. gcp/worker で VPC・キーレス IAM・テンプレートを構築",
+      "ar": "2. تهيئة الشبكة وIAM بدون مفاتيح والقوالب عبر gcp/worker"
+    },
+    "tip.copy_step1": {
+      "zh": "填入合法的目标 Project ID 与同区域可用区后即可复制",
+      "en": "Enter a valid Worker Project ID and same-region zones to copy",
+      "fr": "Saisissez un ID de projet et des zones valides pour copier",
+      "ru": "Укажите корректный ID проекта и зоны одного региона",
+      "es": "Introduzca un ID de proyecto y zonas válidos para copiar",
+      "ja": "有効な Project ID と同一リージョンゾーンを入力するとコピー可能",
+      "ar": "أدخل معرّف مشروع ومناطق صالحة لنسخ أوامر الخطوة 1"
+    },
+    "tip.copy_step2": {
+      "zh": "复制独立 Terraform Workspace 初始化命令",
+      "en": "Copy isolated-workspace Terraform commands for gcp/worker",
+      "fr": "Copier les commandes Terraform avec workspace isolé",
+      "ru": "Скопировать команды Terraform с отдельным workspace",
+      "es": "Copiar comandos Terraform con workspace aislado",
+      "ja": "分離 Workspace の Terraform コマンドをコピー",
+      "ar": "نسخ أوامر Terraform لمساحة عمل معزولة"
+    },
+    "snippet.worker_comment": {
+      "zh": "# 使用目标 Worker 项目所属账号执行：",
+      "en": "# Run with worker project owner account:",
+      "fr": "# Exécuter avec le compte propriétaire du projet worker :",
+      "ru": "# Выполнить от владельца проекта воркера:",
+      "es": "# Ejecutar con la cuenta propietaria del proyecto worker:",
+      "ja": "# ワーカープロジェクトのオーナーアカウントで実行:",
+      "ar": "# نفّذ بحساب مالك مشروع العامل:"
+    },
+    "snippet.cp_comment": {
+      "zh": "# 使用控制面项目所属账号执行：",
+      "en": "# Run with control-plane project owner account:",
+      "fr": "# Exécuter avec le compte propriétaire du plan de contrôle :",
+      "ru": "# Выполнить от владельца управляющего проекта:",
+      "es": "# Ejecutar con la cuenta propietaria del plano de control:",
+      "ja": "# コントロールプレーンのオーナーアカウントで実行:",
+      "ar": "# نفّذ بحساب مالك مشروع التحكم:"
+    },
+    "btn.test_connection": {
+      "zh": "预检连通性",
+      "en": "Test connection",
+      "fr": "Tester la connexion",
+      "ru": "Проверить связь",
+      "es": "Probar conexión",
+      "ja": "接続テスト",
+      "ar": "اختبار الاتصال"
+    },
+    "btn.verify_add_pool": {
+      "zh": "预检并接入",
+      "en": "Verify & Add pool",
+      "fr": "Vérifier et ajouter",
+      "ru": "Проверить и добавить",
+      "es": "Verificar y añadir",
+      "ja": "検証して追加",
+      "ar": "تحقق وأضف"
+    },
+    "tip.test_connection": {
+      "zh": "在不保存的情况下实测跨项目 IAM、配额、区域模板与可用区权限",
+      "en": "Verify cross-project IAM, quotas, templates, and zones before saving",
+      "fr": "Vérifier IAM, quotas, modèles et zones sans enregistrer",
+      "ru": "Проверить IAM, квоты, шаблоны и зоны без сохранения",
+      "es": "Verificar IAM, cuotas, plantillas y zonas antes de guardar",
+      "ja": "保存せずに IAM・クォータ・テンプレート・ゾーン権限を検証",
+      "ar": "اختبار IAM والحصص والقوالب والمناطق قبل الحفظ"
+    },
+    "tip.verify_add_pool": {
+      "zh": "提交时自动执行预检：\n• 全部通过 → 立即激活接单\n• 尚未就绪 → 安全保存为已暂停态，不误接流量",
+      "en": "Runs preflight automatically:\n• All pass → activates immediately\n• Incomplete → saves safely as Paused",
+      "fr": "Exécute la vérification automatiquement :\n• Tout OK → activé immédiatement\n• Incomplet → enregistré en pause",
+      "ru": "Автоматическая предпроверка:\n• Все проверки пройдены → сразу активен\n• Не готово → безопасно сохранён на паузе",
+      "es": "Ejecuta preflight automáticamente:\n• Todo OK → se activa de inmediato\n• Incompleto → se guarda en pausa",
+      "ja": "自動プリフライトを実行します：\n• 全通過 → 即時有効化\n• 未完了 → 一時停止状態で安全に保存",
+      "ar": "يفحص الجاهزية تلقائياً:\n• نجاح الكل ← تفعيل فوري\n• غير مكتمل ← حفظ بأمان في حالة إيقاف مؤقت"
+    },
+    "tip.close_dialog": {
+      "zh": "关闭弹窗（Esc）",
+      "en": "Close dialog (Esc)",
+      "fr": "Fermer (Échap)",
+      "ru": "Закрыть окно (Esc)",
+      "es": "Cerrar diálogo (Esc)",
+      "ja": "ダイアログを閉じる（Esc）",
+      "ar": "إغلاق النافذة (Esc)"
+    },
+    "tip.cancel_dialog": {
+      "zh": "取消并关闭弹窗",
+      "en": "Cancel and close dialog",
+      "fr": "Annuler et fermer",
+      "ru": "Отменить и закрыть",
+      "es": "Cancelar y cerrar",
+      "ja": "キャンセルして閉じる",
+      "ar": "إلغاء وإغلاق النافذة"
+    },
+    "preflight.testing": {
+      "zh": "正在检测跨项目 IAM、配额与模板...",
+      "en": "Testing cross-project IAM, quotas & templates...",
+      "fr": "Vérification IAM, quotas et modèles...",
+      "ru": "Проверка IAM, квот и шаблонов...",
+      "es": "Comprobando IAM, cuotas y plantillas...",
+      "ja": "IAM・クォータ・テンプレートを検証中...",
+      "ar": "جارٍ فحص صلاحيات IAM والحصص والقوالب..."
+    },
+    "preflight.quotas": {
+      "zh": "配额",
+      "en": "Quotas",
+      "fr": "Quotas",
+      "ru": "Квоты",
+      "es": "Cuotas",
+      "ja": "クォータ",
+      "ar": "الحصص"
+    },
+    "preflight.templates": {
+      "zh": "模板",
+      "en": "Templates",
+      "fr": "Modèles",
+      "ru": "Шаблоны",
+      "es": "Plantillas",
+      "ja": "テンプレート",
+      "ar": "القوالب"
+    },
+    "preflight.zones": {
+      "zh": "可用区",
+      "en": "Zones",
+      "fr": "Zones",
+      "ru": "Зоны",
+      "es": "Zonas",
+      "ja": "ゾーン",
+      "ar": "المناطق"
+    },
+    "preflight.pass": {
+      "zh": "通过",
+      "en": "OK",
+      "fr": "OK",
+      "ru": "ОК",
+      "es": "OK",
+      "ja": "正常",
+      "ar": "ناجح"
+    },
+    "preflight.fail": {
+      "zh": "失败",
+      "en": "FAIL",
+      "fr": "Échec",
+      "ru": "Ошибка",
+      "es": "Fallo",
+      "ja": "失敗",
+      "ar": "فشل"
+    },
+    "section.github_apps": {
+      "zh": "GitHub 应用",
+      "en": "GitHub Apps",
+      "fr": "Applications GitHub",
+      "ru": "Приложения GitHub",
+      "es": "Aplicaciones GitHub",
+      "ja": "GitHub アプリ",
+      "ar": "تطبيقات GitHub"
+    },
+    "help.github_apps": {
+      "zh": "每个私有 GitHub App 对应一个个人账号或 GitHub 组织\n• 给已有账号加仓库：点“管理仓库”在 GitHub 勾选\n• 接入新组织：点“+ 接入 GitHub 应用”零命令行一键创建",
+      "en": "Each private GitHub App serves one personal account or organization\n• Add repos to an existing App via Manage repos\n• Onboard a new organization with zero CLI via + Connect GitHub App",
+      "fr": "Chaque GitHub App couvre un compte personnel ou une organisation\n• Ajouter des dépôts via Gérer les dépôts\n• Connecter une organisation sans CLI via + Connecter une App",
+      "ru": "Каждое приватное GitHub App обслуживает аккаунт или организацию\n• Добавить репозитории можно через «Репозитории»\n• Подключить новую организацию без CLI — через «+ Подключить App»",
+      "es": "Cada GitHub App privada cubre una cuenta personal u organización\n• Añade repositorios con Gestionar repos\n• Conecta una organización sin CLI con + Conectar App",
+      "ja": "各 GitHub App は 1 つの個人アカウントまたは組織に対応します\n• 既存 App へのリポジトリ追加は「リポジトリ管理」\n• 新規組織の接続は「+ GitHub アプリ接続」から CLI 不要で完了",
+      "ar": "يخدم كل تطبيق GitHub خاص حساباً شخصياً أو منظمة واحدة\n• لإضافة مستودعات اضغط «إدارة المستودعات»\n• لربط منظمة جديدة بدون سطر أوامر اضغط «+ ربط تطبيق GitHub»"
+    },
+    "btn.copy_workflow": {
+      "zh": "复制 Workflow 用法",
+      "en": "Copy workflow YAML",
+      "fr": "Copier YAML workflow",
+      "ru": "Копировать YAML",
+      "es": "Copiar YAML",
+      "ja": "Workflow YAML コピー",
+      "ar": "نسخ YAML سير العمل"
+    },
+    "btn.connect_app": {
+      "zh": "+ 接入 GitHub 应用",
+      "en": "+ Connect GitHub App",
+      "fr": "+ Connecter une App",
+      "ru": "+ Подключить App",
+      "es": "+ Conectar App",
+      "ja": "+ GitHub アプリ接続",
+      "ar": "+ ربط تطبيق GitHub"
+    },
+    "tip.copy_workflow": {
+      "zh": "复制 runs-on 配置片段，粘贴到仓库 .github/workflows/*.yml 即可使用",
+      "en": "Copy the runs-on snippet for .github/workflows/*.yml",
+      "fr": "Copier l'extrait runs-on pour .github/workflows/*.yml",
+      "ru": "Скопировать фрагмент runs-on для .github/workflows/*.yml",
+      "es": "Copiar el bloque runs-on para .github/workflows/*.yml",
+      "ja": ".github/workflows/*.yml 用の runs-on スニペットをコピー",
+      "ar": "نسخ مقتطف runs-on للصقه في .github/workflows/*.yml"
+    },
+    "tip.connect_app": {
+      "zh": "打开弹窗通过 GitHub App Manifest 一键为新组织或个人账号创建并安装应用",
+      "en": "Open modal to create and install a new private GitHub App in the browser",
+      "fr": "Ouvrir l'assistant Manifest pour créer et installer une GitHub App",
+      "ru": "Открыть диалог создания и установки GitHub App через Manifest",
+      "es": "Abrir diálogo para crear e instalar una GitHub App desde el navegador",
+      "ja": "ダイアログから GitHub App Manifest で新規アプリを作成・インストール",
+      "ar": "فتح نافذة لإنشاء وتثبيت تطبيق GitHub خاص مباشرة من المتصفح"
+    },
+    "col.app": {
+      "zh": "应用标识",
+      "en": "APP",
+      "fr": "APP",
+      "ru": "ПРИЛОЖЕНИЕ",
+      "es": "APP",
+      "ja": "アプリ",
+      "ar": "التطبيق"
+    },
+    "col.app_short": {
+      "zh": "应用",
+      "en": "APP",
+      "fr": "APP",
+      "ru": "APP",
+      "es": "APP",
+      "ja": "アプリ",
+      "ar": "التطبيق"
+    },
+    "col.app_id": {
+      "zh": "APP ID",
+      "en": "APP ID",
+      "fr": "ID APP",
+      "ru": "ID APP",
+      "es": "ID APP",
+      "ja": "APP ID",
+      "ar": "معرّف التطبيق"
+    },
+    "col.installation": {
+      "zh": "安装 ID",
+      "en": "INSTALLATION",
+      "fr": "INSTALLATION",
+      "ru": "УСТАНОВКА",
+      "es": "INSTALACIÓN",
+      "ja": "インストール ID",
+      "ar": "معرّف التثبيت"
+    },
+    "col.webhook": {
+      "zh": "回调地址",
+      "en": "WEBHOOK",
+      "fr": "WEBHOOK",
+      "ru": "ВЕБХУК",
+      "es": "WEBHOOK",
+      "ja": "Webhook URL",
+      "ar": "رابط Webhook"
+    },
+    "help.app_key": {
+      "zh": "区分不同 GitHub 账号或组织的短标识\n对应路由 /webhook/<标识> 与 VM 标签 gha-app",
+      "en": "Short key identifying this GitHub App\nMaps to /webhook/<key> and VM label gha-app",
+      "fr": "Clé courte identifiant cette GitHub App\nCorrespond à /webhook/<clé> et au label gha-app",
+      "ru": "Короткий ключ GitHub App\nОпределяет путь /webhook/<ключ> и метку gha-app",
+      "es": "Clave corta de esta GitHub App\nDefine la ruta /webhook/<clave> y la etiqueta gha-app",
+      "ja": "アカウント・組織を識別する短いキー\n/webhook/<キー> と VM ラベル gha-app に対応",
+      "ar": "مفتاح قصير يميّز هذا التطبيق\nيقابل المسار /webhook/<key> ووسم gha-app"
+    },
+    "help.app_installation": {
+      "zh": "GitHub App 安装到目标账号或组织后的唯一安装 ID\n接收 Webhook 时会严格校验归属",
+      "en": "Unique installation ID for the authorized account or organization\nEnforced on every incoming webhook",
+      "fr": "ID d'installation unique du compte ou de l'organisation\nVérifié sur chaque webhook entrant",
+      "ru": "Уникальный ID установки для аккаунта или организации\nПроверяется на каждом входящем вебхуке",
+      "es": "ID único de instalación de la cuenta u organización\nSe valida en cada webhook entrante",
+      "ja": "対象アカウント・組織へのインストール固有 ID\n受信 Webhook ごとに厳密検証されます",
+      "ar": "معرّف التثبيت الفريد للحساب أو المنظمة\nيتم التحقق منه عند كل إشعار Webhook"
+    },
+    "help.app_webhook": {
+      "zh": "GitHub 在作业排队或完成时回调的公网 HTTPS 地址\n自动取自 Cloud Run 域名或 PUBLIC_BASE_URL",
+      "en": "Public HTTPS endpoint called by GitHub on workflow_job events\nDerived from Cloud Run URL or PUBLIC_BASE_URL",
+      "fr": "Point de terminaison HTTPS appelé par GitHub\nDérivé de l'URL Cloud Run ou de PUBLIC_BASE_URL",
+      "ru": "Публичный HTTPS-адрес для вебхуков GitHub\nБерётся из адреса Cloud Run или PUBLIC_BASE_URL",
+      "es": "URL pública HTTPS a la que llama GitHub\nObtenida de Cloud Run o PUBLIC_BASE_URL",
+      "ja": "GitHub が workflow_job 通知を送る公開 HTTPS エンドポイント\nCloud Run URL または PUBLIC_BASE_URL から自動生成",
+      "ar": "عنوان HTTPS العام الذي يستدعيه GitHub\nمشتق من نطاق Cloud Run أو PUBLIC_BASE_URL"
+    },
+    "app.state.ready": {
+      "zh": "已就绪",
+      "en": "Ready",
+      "fr": "Prêt",
+      "ru": "Готово",
+      "es": "Listo",
+      "ja": "準備完了",
+      "ar": "جاهز"
+    },
+    "app.state.pending": {
+      "zh": "待完成安装",
+      "en": "Pending install",
+      "fr": "Installation requise",
+      "ru": "Ожидает установки",
+      "es": "Pendiente de instalar",
+      "ja": "インストール待ち",
+      "ar": "بانتظار التثبيت"
+    },
+    "tip.copy_webhook": {
+      "zh": "复制该应用的专属 Webhook 地址",
+      "en": "Copy this App's webhook URL",
+      "fr": "Copier l'URL de webhook de cette App",
+      "ru": "Скопировать URL вебхука этого приложения",
+      "es": "Copiar la URL de webhook de esta App",
+      "ja": "このアプリの Webhook URL をコピー",
+      "ar": "نسخ رابط Webhook الخاص بهذا التطبيق"
+    },
+    "tip.app_check": {
+      "zh": "实测 {key} 的 GitHub App JWT 与安装令牌签发",
+      "en": "Verify GitHub App JWT and installation token for {key}",
+      "fr": "Vérifier le JWT et le jeton d'installation de {key}",
+      "ru": "Проверить JWT и токен установки для {key}",
+      "es": "Verificar JWT y token de instalación para {key}",
+      "ja": "{key} の GitHub App JWT とインストールトークンを検証",
+      "ar": "التحقق من توقيع JWT ورمز التثبيت لـ {key}"
+    },
+    "tip.app_sync": {
+      "zh": "自动从 GitHub 同步安装 ID，或获取继续安装的链接",
+      "en": "Auto-discover installation_id from GitHub or return the install URL",
+      "fr": "Récupérer automatiquement l'installation_id depuis GitHub",
+      "ru": "Автоматически получить installation_id из GitHub",
+      "es": "Detectar automáticamente installation_id desde GitHub",
+      "ja": "GitHub から installation_id を自動取得またはインストール URL を表示",
+      "ar": "اكتشاف معرّف التثبيت تلقائياً من GitHub أو إظهار رابط التثبيت"
+    },
+    "tip.app_manage_repos": {
+      "zh": "打开 GitHub 安装设置页，勾选或取消 {key} 的授权仓库",
+      "en": "Open GitHub installation settings to grant or revoke repos for {key}",
+      "fr": "Ouvrir les paramètres GitHub pour gérer les dépôts de {key}",
+      "ru": "Открыть настройки GitHub для выбора репозиториев {key}",
+      "es": "Abrir ajustes en GitHub para gestionar repositorios de {key}",
+      "ja": "GitHub 設定を開き {key} の対象リポジトリを変更",
+      "ar": "فتح إعدادات التثبيت على GitHub لإدارة مستودعات {key}"
+    },
+    "tip.app_remove": {
+      "zh": "从 Secret Manager 路由列表中移除 {key}\n不会删除 GitHub 网页上的应用本身",
+      "en": "Remove {key} from Secret Manager routing config\nDoes not delete the App on GitHub",
+      "fr": "Retirer {key} de Secret Manager\nNe supprime pas l'application sur GitHub",
+      "ru": "Удалить {key} из конфигурации Secret Manager\nСамо приложение в GitHub не удаляется",
+      "es": "Eliminar {key} de Secret Manager\nNo elimina la aplicación en GitHub",
+      "ja": "Secret Manager のルーティングから {key} を削除\nGitHub 上のアプリ本体は削除されません",
+      "ar": "إزالة {key} من إعدادات التوجيه في Secret Manager\nلن يُحذف التطبيق من GitHub نفسه"
+    },
+    "confirm.remove_app": {
+      "zh": "确认从管理器配置中移除 GitHub 应用 {key}？",
+      "en": "Remove GitHub App {key} from manager config?",
+      "fr": "Retirer l'application GitHub {key} de la configuration ?",
+      "ru": "Удалить GitHub App {key} из конфигурации?",
+      "es": "¿Eliminar la GitHub App {key} de la configuración?",
+      "ja": "GitHub アプリ {key} を設定から削除しますか？",
+      "ar": "إزالة تطبيق GitHub {key} من إعدادات المدير؟"
+    },
+    "empty.apps": {
+      "zh": "尚未配置 GitHub 应用",
+      "en": "No GitHub Apps configured",
+      "fr": "Aucune GitHub App configurée",
+      "ru": "Приложения GitHub не настроены",
+      "es": "No hay GitHub Apps configuradas",
+      "ja": "GitHub アプリが未設定です",
+      "ar": "لا توجد تطبيقات GitHub مُعدة"
+    },
+    "dialog.add_app_title": {
+      "zh": "接入新的 GitHub 组织或账号",
+      "en": "Connect GitHub Organization or Account",
+      "fr": "Connecter une organisation ou un compte GitHub",
+      "ru": "Подключить организацию или аккаунт GitHub",
+      "es": "Conectar organización o cuenta de GitHub",
+      "ja": "GitHub 組織・アカウントを接続",
+      "ar": "ربط منظمة أو حساب GitHub"
+    },
+    "help.app_manifest": {
+      "zh": "纯网页零命令行流程：\n• 携带预设权限与专属 Webhook 跳转 GitHub\n• 在 GitHub 点 Create 与 Install 后自动写入 Secret Manager 并热生效",
+      "en": "Zero-CLI browser flow:\n• Redirects to GitHub with permissions & webhook pre-filled\n• Credentials save to Secret Manager and hot-reload automatically",
+      "fr": "Flux web sans CLI :\n• Redirige vers GitHub avec permissions et webhook préremplis\n• Enregistrement et rechargement automatique dans Secret Manager",
+      "ru": "Веб-подключение без CLI:\n• Переход на GitHub с готовыми правами и вебхуком\n• Учётные данные сохраняются в Secret Manager и применяются сразу",
+      "es": "Flujo web sin CLI:\n• Redirige a GitHub con permisos y webhook preconfigurados\n• Guarda en Secret Manager y recarga en caliente",
+      "ja": "CLI 不要のブラウザ手順：\n• 権限と Webhook 設定済みで GitHub へ遷移\n• 作成・インストール後に Secret Manager へ自動保存し即時反映",
+      "ar": "إعداد عبر المتصفح بدون سطر أوامر:\n• انتقال إلى GitHub بالصلاحيات ورابط Webhook جاهزين\n• حفظ تلقائي في Secret Manager وتفعيل فوري"
+    },
+    "field.app_key": {
+      "zh": "应用标识",
+      "en": "App Key",
+      "fr": "Clé d'application",
+      "ru": "Ключ приложения",
+      "es": "Clave de aplicación",
+      "ja": "アプリ識別子",
+      "ar": "مفتاح التطبيق"
+    },
+    "field.account_type": {
+      "zh": "账号类型",
+      "en": "Account Type",
+      "fr": "Type de compte",
+      "ru": "Тип аккаунта",
+      "es": "Tipo de cuenta",
+      "ja": "アカウント種別",
+      "ar": "نوع الحساب"
+    },
+    "field.org_name": {
+      "zh": "GitHub 组织名",
+      "en": "GitHub Organization Name",
+      "fr": "Nom de l'organisation GitHub",
+      "ru": "Имя организации GitHub",
+      "es": "Nombre de la organización GitHub",
+      "ja": "GitHub 組織名",
+      "ar": "اسم منظمة GitHub"
+    },
+    "help.new_app_key": {
+      "zh": "简短小写名称（如 org2）\n用于生成 /webhook/org2 路由与 VM 标签",
+      "en": "Short lowercase key (e.g. org2)\nUsed as /webhook/<key> and instance label",
+      "fr": "Clé courte en minuscules (ex. org2)\nUtilisée pour /webhook/<clé> et les labels",
+      "ru": "Короткий строчный ключ (напр. org2)\nИспользуется в /webhook/<ключ> и метках ВМ",
+      "es": "Clave corta en minúsculas (ej. org2)\nSe usa en /webhook/<clave> y etiquetas",
+      "ja": "短い小文字キー（例: org2）\n/webhook/org2 ルートと VM ラベルに使用",
+      "ar": "مفتاح قصير بأحرف صغيرة (مثل org2)\nيُستخدم في /webhook/org2 ووسوم الأجهزة"
+    },
+    "help.app_target": {
+      "zh": "GitHub 私有应用区分组织与个人归属：\n• GitHub 组织：覆盖整个组织下全部或指定仓库\n• 个人账号：覆盖个人名下仓库",
+      "en": "GitHub private Apps are scoped to either an org or user:\n• Organization: covers repositories across an entire org\n• Personal Account: covers your personal repositories",
+      "fr": "Les GitHub Apps privées sont liées à une organisation ou un compte :\n• Organisation : couvre les dépôts d'une organisation\n• Compte personnel : couvre vos dépôts personnels",
+      "ru": "Приватные GitHub App привязываются к организации или пользователю:\n• Организация: репозитории всей организации\n• Личный аккаунт: личные репозитории",
+      "es": "Las GitHub Apps privadas pertenecen a una organización o usuario:\n• Organización: cubre repositorios de toda la organización\n• Cuenta personal: cubre tus repositorios personales",
+      "ja": "プライベート GitHub App は組織または個人に紐づきます：\n• GitHub 組織：組織配下のリポジトリを対象\n• 個人アカウント：個人リポジトリを対象",
+      "ar": "تطبيقات GitHub الخاصة ترتبط بمنظمة أو حساب شخصي:\n• منظمة GitHub: تغطي مستودعات المنظمة\n• حساب شخصي: يغطي مستودعاتك الشخصية"
+    },
+    "help.app_org": {
+      "zh": "组织主页 https://github.com/<组织名> 中的准确英文名\n需要你拥有该组织的 Owner 权限",
+      "en": "Exact handle from https://github.com/<org-name>\nRequires Organization Owner permission",
+      "fr": "Identifiant exact de https://github.com/<org>\nNécessite le rôle Owner de l'organisation",
+      "ru": "Точное имя из https://github.com/<org>\nТребуются права владельца (Owner) организации",
+      "es": "Identificador exacto de https://github.com/<org>\nRequiere permisos de Owner de la organización",
+      "ja": "https://github.com/<組織名> の正確な組織名\n組織の Owner 権限が必要です",
+      "ar": "الاسم الدقيق في https://github.com/<org>\nيتطلب صلاحية مالك (Owner) للمنظمة"
+    },
+    "tip.new_app_key": {
+      "zh": "输入简短小写标识，例如 org2",
+      "en": "Short lowercase slug used in /webhook/<app_key>",
+      "fr": "Identifiant court pour /webhook/<clé>",
+      "ru": "Короткий идентификатор для /webhook/<ключ>",
+      "es": "Identificador corto para /webhook/<clave>",
+      "ja": "/webhook/<識別子> に使う短い小文字 ID",
+      "ar": "معرّف قصير لمسار /webhook/<key>"
+    },
+    "tip.app_target": {
+      "zh": "选择在 GitHub 组织下还是个人账号下创建此私有应用",
+      "en": "Choose Organization or Personal Account ownership",
+      "fr": "Choisissez Organisation ou Compte personnel",
+      "ru": "Выберите организацию или личный аккаунт",
+      "es": "Elija Organización o Cuenta personal",
+      "ja": "組織または個人アカウントを選択",
+      "ar": "اختر إنشاء التطبيق تحت منظمة أو حساب شخصي"
+    },
+    "tip.app_org": {
+      "zh": "github.com/<组织名> 中的准确组织名称",
+      "en": "Exact GitHub organization slug from github.com/<org>",
+      "fr": "Nom exact de l'organisation sur github.com/<org>",
+      "ru": "Точное имя организации из github.com/<org>",
+      "es": "Nombre exacto de la organización en github.com/<org>",
+      "ja": "github.com/<組織名> の正確な名称",
+      "ar": "اسم المنظمة الدقيق من github.com/<org>"
+    },
+    "app.target_org": {
+      "zh": "GitHub 组织",
+      "en": "Organization",
+      "fr": "Organisation",
+      "ru": "Организация",
+      "es": "Organización",
+      "ja": "GitHub 組織",
+      "ar": "منظمة GitHub"
+    },
+    "app.target_user": {
+      "zh": "个人账号",
+      "en": "Personal Account",
+      "fr": "Compte personnel",
+      "ru": "Личный аккаунт",
+      "es": "Cuenta personal",
+      "ja": "個人アカウント",
+      "ar": "حساب شخصي"
+    },
+    "btn.create_install_github": {
+      "zh": "跳转 GitHub 创建并安装",
+      "en": "Create & Install on GitHub",
+      "fr": "Créer et installer sur GitHub",
+      "ru": "Создать и установить в GitHub",
+      "es": "Crear e instalar en GitHub",
+      "ja": "GitHub で作成・インストール",
+      "ar": "إنشاء وتثبيت على GitHub"
+    },
+    "tip.create_install_github": {
+      "zh": "生成应用清单并跳转 GitHub\n在网页确认创建并授权仓库后自动回传配置",
+      "en": "Generate manifest and redirect to GitHub\nCredentials bind automatically after install",
+      "fr": "Générer le manifeste et rediriger vers GitHub\nLes identifiants sont associés automatiquement après l'installation",
+      "ru": "Создать манифест и перейти в GitHub\nУчётные данные привяжутся автоматически после установки",
+      "es": "Generar manifiesto y redirigir a GitHub\nLas credenciales se vinculan automáticamente tras instalar",
+      "ja": "マニフェストを生成して GitHub へ移動します\nインストール後に認証情報が自動で連携されます",
+      "ar": "توليد البيان والانتقال إلى GitHub\nتُربط بيانات الاعتماد تلقائياً بعد التثبيت"
+    },
+    "section.active_instances": {
+      "zh": "运行中实例",
+      "en": "Active Instances",
+      "fr": "Instances actives",
+      "ru": "Активные инстансы",
+      "es": "Instancias activas",
+      "ja": "稼働中インスタンス",
+      "ar": "الأجهزة النشطة"
+    },
+    "col.instance": {
+      "zh": "实例名",
+      "en": "INSTANCE",
+      "fr": "INSTANCE",
+      "ru": "ИНСТАНС",
+      "es": "INSTANCIA",
+      "ja": "インスタンス名",
+      "ar": "الجهاز"
+    },
+    "col.zone": {
+      "zh": "可用区",
+      "en": "ZONE",
+      "fr": "ZONE",
+      "ru": "ЗОНА",
+      "es": "ZONA",
+      "ja": "ゾーン",
+      "ar": "المنطقة"
+    },
+    "col.template": {
+      "zh": "模板",
+      "en": "TEMPLATE",
+      "fr": "MODÈLE",
+      "ru": "ШАБЛОН",
+      "es": "PLANTILLA",
+      "ja": "テンプレート",
+      "ar": "القالب"
+    },
+    "col.repo": {
+      "zh": "仓库",
+      "en": "REPO",
+      "fr": "DÉPÔT",
+      "ru": "РЕПОЗИТОРИЙ",
+      "es": "REPO",
+      "ja": "リポジトリ",
+      "ar": "المستودع"
+    },
+    "col.status": {
+      "zh": "状态",
+      "en": "STATUS",
+      "fr": "STATUT",
+      "ru": "СТАТУС",
+      "es": "ESTADO",
+      "ja": "ステータス",
+      "ar": "الحالة"
+    },
+    "col.age": {
+      "zh": "运行时长",
+      "en": "AGE",
+      "fr": "DURÉE",
+      "ru": "ВОЗРАСТ",
+      "es": "TIEMPO",
+      "ja": "稼働時間",
+      "ar": "المدة"
+    },
+    "vm.status.provisioning": {
+      "zh": "分配中",
+      "en": "Provisioning",
+      "fr": "Provisionnement",
+      "ru": "Создание",
+      "es": "Aprovisionando",
+      "ja": "作成中",
+      "ar": "قيد التخصيص"
+    },
+    "vm.status.staging": {
+      "zh": "启动中",
+      "en": "Staging",
+      "fr": "Démarrage",
+      "ru": "Запуск",
+      "es": "Iniciando",
+      "ja": "起動中",
+      "ar": "قيد الإقلاع"
+    },
+    "vm.status.running": {
+      "zh": "运行中",
+      "en": "Running",
+      "fr": "En cours",
+      "ru": "Работает",
+      "es": "En ejecución",
+      "ja": "稼働中",
+      "ar": "يعمل"
+    },
+    "vm.status.stopping": {
+      "zh": "停止中",
+      "en": "Stopping",
+      "fr": "Arrêt",
+      "ru": "Остановка",
+      "es": "Deteniendo",
+      "ja": "停止中",
+      "ar": "قيد الإيقاف"
+    },
+    "vm.status.terminated": {
+      "zh": "已终止",
+      "en": "Terminated",
+      "fr": "Terminée",
+      "ru": "Остановлен",
+      "es": "Terminada",
+      "ja": "終了済",
+      "ar": "متوقف"
+    },
+    "confirm.delete_instance": {
+      "zh": "确认立即销毁实例 {name}？正在执行的任务将被中断。",
+      "en": "Terminate instance {name}? Any running job will be interrupted.",
+      "fr": "Supprimer l'instance {name} ? Le job en cours sera interrompu.",
+      "ru": "Удалить инстанс {name}? Текущая задача будет прервана.",
+      "es": "¿Destruir la instancia {name}? El trabajo activo se interrumpirá.",
+      "ja": "インスタンス {name} を強制削除しますか？実行中のジョブは中断されます。",
+      "ar": "هل تريد حذف الجهاز {name} فوراً؟ ستتوقف المهمة الجارية."
+    },
+    "tip.delete_instance": {
+      "zh": "强制删除位于 {zone} 的实例 {name}",
+      "en": "Force-delete runner VM {name} in {zone}",
+      "fr": "Supprimer de force la VM {name} dans {zone}",
+      "ru": "Принудительно удалить ВМ {name} в зоне {zone}",
+      "es": "Eliminar forzosamente la VM {name} en {zone}",
+      "ja": "{zone} のインスタンス {name} を強制削除",
+      "ar": "حذف الجهاز {name} قسراً في المنطقة {zone}"
+    },
+    "empty.instances": {
+      "zh": "当前无运行中实例",
+      "en": "No active instances",
+      "fr": "Aucune instance active",
+      "ru": "Нет активных инстансов",
+      "es": "No hay instancias activas",
+      "ja": "稼働中のインスタンスはありません",
+      "ar": "لا توجد أجهزة نشطة حالياً"
+    },
+    "section.analytics": {
+      "zh": "调度统计",
+      "en": "Dispatch Analytics",
+      "fr": "Statistiques de répartition",
+      "ru": "Статистика запусков",
+      "es": "Analítica de despachos",
+      "ja": "ディスパッチ統計",
+      "ar": "إحصائيات التوزيع"
+    },
+    "col.created": {
+      "zh": "已建机",
+      "en": "CREATED",
+      "fr": "CRÉÉES",
+      "ru": "СОЗДАНО",
+      "es": "CREADAS",
+      "ja": "作成数",
+      "ar": "تم الإنشاء"
+    },
+    "col.completed": {
+      "zh": "已完成",
+      "en": "COMPLETED",
+      "fr": "TERMINÉES",
+      "ru": "ЗАВЕРШЕНО",
+      "es": "COMPLETADAS",
+      "ja": "完了数",
+      "ar": "مكتمل"
+    },
+    "col.failover": {
+      "zh": "故障转移",
+      "en": "FAILOVER",
+      "fr": "BASCULES",
+      "ru": "ПЕРЕНОСЫ",
+      "es": "CONMUTACIÓN",
+      "ja": "フェイルオーバー",
+      "ar": "تحويل احتياطي"
+    },
+    "col.failed": {
+      "zh": "失败",
+      "en": "FAILED",
+      "fr": "ÉCHECS",
+      "ru": "ОШИБКИ",
+      "es": "FALLIDAS",
+      "ja": "失敗数",
+      "ar": "فشل"
+    },
+    "col.last_used": {
+      "zh": "最近使用",
+      "en": "LAST USED",
+      "fr": "DERNIÈRE UTILISATION",
+      "ru": "ПОСЛЕДНИЙ ЗАПУСК",
+      "es": "ÚLTIMO USO",
+      "ja": "最終利用",
+      "ar": "آخر استخدام"
+    },
+    "col.time": {
+      "zh": "时间",
+      "en": "TIME",
+      "fr": "HEURE",
+      "ru": "ВРЕМЯ",
+      "es": "HORA",
+      "ja": "時刻",
+      "ar": "الوقت"
+    },
+    "col.outcome": {
+      "zh": "结果",
+      "en": "OUTCOME",
+      "fr": "RÉSULTAT",
+      "ru": "РЕЗУЛЬТАТ",
+      "es": "RESULTADO",
+      "ja": "結果",
+      "ar": "النتيجة"
+    },
+    "col.reason": {
+      "zh": "原因",
+      "en": "REASON",
+      "fr": "RAISON",
+      "ru": "ПРИЧИНА",
+      "es": "MOTIVO",
+      "ja": "理由",
+      "ar": "السبب"
+    },
+    "help.failover": {
+      "zh": "该池触发自动故障转移的累计次数：\n• 遇到配额打满或 Spot 缺货\n• 自动切换至其他可用区或算力池",
+      "en": "Total automatic failovers from this pool:\n• Triggered by quota limits or Spot stockouts\n• Traffic shifts automatically to another zone or pool",
+      "fr": "Nombre de bascules automatiques depuis ce pool :\n• Quota atteint ou rupture Spot\n• Redirection vers une autre zone ou un autre pool",
+      "ru": "Количество автоматических переносов из этого пула:\n• Из-за квот или нехватки Spot\n• Переключение на другую зону или пул",
+      "es": "Total de conmutaciones automáticas desde este pool:\n• Por límites de cuota o falta de Spot\n• Cambia a otra zona o pool automáticamente",
+      "ja": "このプールからの自動フェイルオーバー回数：\n• クォータ上限または Spot 在庫切れ時\n• 他ゾーン・他プールへ自動切替",
+      "ar": "عدد التحويلات الاحتياطية التلقائية من هذه المجموعة:\n• عند امتلاء الحصة أو نفاد Spot\n• ينتقل الحمل تلقائياً لمنطقة أو مجموعة أخرى"
+    },
+    "outcome.created": {
+      "zh": "已建机",
+      "en": "Created",
+      "fr": "Créée",
+      "ru": "Создана",
+      "es": "Creada",
+      "ja": "作成済",
+      "ar": "تم الإنشاء"
+    },
+    "outcome.completed": {
+      "zh": "已完成",
+      "en": "Completed",
+      "fr": "Terminée",
+      "ru": "Завершена",
+      "es": "Completada",
+      "ja": "完了",
+      "ar": "مكتمل"
+    },
+    "outcome.failover": {
+      "zh": "故障转移",
+      "en": "Failover",
+      "fr": "Bascule",
+      "ru": "Перенос",
+      "es": "Conmutación",
+      "ja": "切替",
+      "ar": "تحويل احتياطي"
+    },
+    "outcome.failed": {
+      "zh": "失败",
+      "en": "Failed",
+      "fr": "Échec",
+      "ru": "Ошибка",
+      "es": "Fallida",
+      "ja": "失敗",
+      "ar": "فشل"
+    },
+    "empty.analytics_pool": {
+      "zh": "暂无已记录的调度事件",
+      "en": "No recorded events yet",
+      "fr": "Aucun événement enregistré",
+      "ru": "Событий пока нет",
+      "es": "Aún no hay eventos registrados",
+      "ja": "記録されたイベントはありません",
+      "ar": "لا توجد أحداث مسجلة بعد"
+    },
+    "empty.analytics_recent": {
+      "zh": "暂无近期记录",
+      "en": "No recent events",
+      "fr": "Aucun événement récent",
+      "ru": "Нет недавних событий",
+      "es": "No hay eventos recientes",
+      "ja": "最近のイベントはありません",
+      "ar": "لا توجد أحداث حديثة"
+    },
+    "dialog.confirm_title": {
+      "zh": "确认操作",
+      "en": "Confirm action",
+      "fr": "Confirmer l'action",
+      "ru": "Подтвердите действие",
+      "es": "Confirmar acción",
+      "ja": "操作の確認",
+      "ar": "تأكيد الإجراء"
+    },
+    "dirty.confirm_title": {
+      "zh": "未保存的更改",
+      "en": "Unsaved changes",
+      "fr": "Modifications non enregistrées",
+      "ru": "Несохранённые изменения",
+      "es": "Cambios sin guardar",
+      "ja": "未保存の変更",
+      "ar": "تغييرات غير محفوظة"
+    },
+    "dirty.confirm_body": {
+      "zh": "当前有尚未保存的工作池修改，继续操作会丢失这些修改，确认继续吗？",
+      "en": "You have unsaved pool edits that will be lost. Continue?",
+      "fr": "Vos modifications non enregistrées seront perdues. Continuer ?",
+      "ru": "Несохранённые изменения пула будут потеряны. Продолжить?",
+      "es": "Tiene cambios sin guardar que se perderán. ¿Continuar?",
+      "ja": "未保存のプール変更が失われます。続行しますか？",
+      "ar": "لديك تعديلات غير محفوظة ستُفقد عند المتابعة. هل تريد الاستمرار؟"
+    },
+    "manifest.err_disabled": {
+      "zh": "请先配置 GITHUB_APPS_SECRET 以在面板管理 GitHub 应用",
+      "en": "Set GITHUB_APPS_SECRET to add GitHub Apps from /admin",
+      "fr": "Définissez GITHUB_APPS_SECRET pour gérer les GitHub Apps ici",
+      "ru": "Задайте GITHUB_APPS_SECRET для управления GitHub App из /admin",
+      "es": "Configure GITHUB_APPS_SECRET para añadir GitHub Apps desde /admin",
+      "ja": "/admin から GitHub アプリを追加するには GITHUB_APPS_SECRET を設定してください",
+      "ar": "قم بتعيين GITHUB_APPS_SECRET لإدارة تطبيقات GitHub من لوحة التحكم"
+    },
+    "manifest.err_key": {
+      "zh": "应用标识不合法（请使用小写字母、数字、- 或 _）",
+      "en": "Invalid app key (use lowercase letters, digits, - or _)",
+      "fr": "Clé invalide (lettres minuscules, chiffres, - ou _)",
+      "ru": "Недопустимый ключ (строчные буквы, цифры, - или _)",
+      "es": "Clave inválida (minúsculas, dígitos, - o _)",
+      "ja": "アプリ識別子が不正です（小文字英数字・-・_ のみ）",
+      "ar": "مفتاح التطبيق غير صالح (استخدم أحرفاً صغيرة وأرقاماً و - أو _)"
+    },
+    "manifest.err_exists": {
+      "zh": "应用标识 '{key}' 已存在",
+      "en": "App key '{key}' already exists",
+      "fr": "La clé '{key}' existe déjà",
+      "ru": "Ключ '{key}' уже существует",
+      "es": "La clave '{key}' ya existe",
+      "ja": "アプリ識別子 '{key}' は既に存在します",
+      "ar": "مفتاح التطبيق '{key}' موجود بالفعل"
+    },
+    "manifest.err_org": {
+      "zh": "请输入合法的 GitHub 组织名",
+      "en": "Enter a valid GitHub organization name",
+      "fr": "Saisissez un nom d'organisation GitHub valide",
+      "ru": "Введите корректное имя организации GitHub",
+      "es": "Introduzca un nombre de organización GitHub válido",
+      "ja": "有効な GitHub 組織名を入力してください",
+      "ar": "أدخل اسم منظمة GitHub صالحاً"
+    },
+    "manifest.err_target": {
+      "zh": "无效的账号类型",
+      "en": "Invalid target_type",
+      "fr": "Type de compte invalide",
+      "ru": "Недопустимый тип аккаунта",
+      "es": "Tipo de cuenta inválido",
+      "ja": "無効なアカウント種別です",
+      "ar": "نوع الحساب غير صالح"
+    },
+    "manifest.err_loopback": {
+      "zh": "GitHub 无法回调本机地址，请通过公网 HTTPS 域名访问 /admin 或配置 PUBLIC_BASE_URL",
+      "en": "GitHub webhooks cannot reach localhost; access /admin via your public HTTPS URL or set PUBLIC_BASE_URL",
+      "fr": "GitHub ne peut pas joindre localhost ; utilisez votre URL HTTPS publique ou PUBLIC_BASE_URL",
+      "ru": "GitHub не может обращаться к localhost; откройте /admin по HTTPS или задайте PUBLIC_BASE_URL",
+      "es": "GitHub no puede acceder a localhost; abra /admin por HTTPS público o defina PUBLIC_BASE_URL",
+      "ja": "GitHub は localhost へコールバックできません。公開 HTTPS URL で開くか PUBLIC_BASE_URL を設定してください",
+      "ar": "لا يمكن لـ GitHub الوصول إلى localhost؛ افتح /admin عبر رابط HTTPS عام أو عيّن PUBLIC_BASE_URL"
+    },
+    "manifest.err_failed": {
+      "zh": "请求失败",
+      "en": "Request failed",
+      "fr": "Échec de la requête",
+      "ru": "Ошибка запроса",
+      "es": "Error en la solicitud",
+      "ja": "リクエストに失敗しました",
+      "ar": "فشل الطلب"
+    },
+    "flash.saved": {
+      "zh": "已保存",
+      "en": "Saved",
+      "fr": "Enregistré",
+      "ru": "Сохранено",
+      "es": "Guardado",
+      "ja": "保存しました",
+      "ar": "تم الحفظ"
+    },
+    "flash.analytics_enabled": {
+      "zh": "调度统计已开启",
+      "en": "Analytics enabled",
+      "fr": "Analytique activée",
+      "ru": "Аналитика включена",
+      "es": "Analítica habilitada",
+      "ja": "統計を有効にしました",
+      "ar": "تم تفعيل التحليلات"
+    },
+    "flash.analytics_disabled": {
+      "zh": "调度统计已关闭",
+      "en": "Analytics disabled",
+      "fr": "Analytique désactivée",
+      "ru": "Аналитика выключена",
+      "es": "Analítica deshabilitada",
+      "ja": "統計を無効にしました",
+      "ar": "تم إيقاف التحليلات"
+    },
+    "flash.reconcile_spawned": {
+      "zh": "对账完成，补建了 {count} 台实例",
+      "en": "Reconcile spawned {count}",
+      "fr": "Réconciliation : {count} instance(s) lancée(s)",
+      "ru": "Сверка создала инстансов: {count}",
+      "es": "Conciliación completada: {count} creada(s)",
+      "ja": "リコンサイル完了（新規起動: {count}）",
+      "ar": "اكتملت المزامنة: تم إنشاء {count}"
+    },
+    "flash.stale_generation": {
+      "zh": "配置已在其他会话中被修改，请刷新页面后重试",
+      "en": "Configuration changed in another session; reload and retry",
+      "fr": "Configuration modifiée ailleurs ; rechargez et réessayez",
+      "ru": "Конфигурация изменена в другой сессии; обновите страницу",
+      "es": "Configuración modificada en otra sesión; recargue y reintente",
+      "ja": "別のセッションで設定が変更されました。再読み込みしてください",
+      "ar": "تغيّرت الإعدادات في جلسة أخرى؛ أعد التحميل وحاول مجدداً"
+    },
+    "flash.need_bucket_pools": {
+      "zh": "请配置 POOL_CONFIG_BUCKET 以持久化保存池子改动",
+      "en": "Set POOL_CONFIG_BUCKET to persist pool changes",
+      "fr": "Définissez POOL_CONFIG_BUCKET pour persister les pools",
+      "ru": "Задайте POOL_CONFIG_BUCKET для сохранения пулов",
+      "es": "Configure POOL_CONFIG_BUCKET para guardar los pools",
+      "ja": "プール変更を保存するには POOL_CONFIG_BUCKET を設定してください",
+      "ar": "عيّن POOL_CONFIG_BUCKET لحفظ تعديلات المجموعات"
+    },
+    "flash.need_bucket_analytics": {
+      "zh": "请配置 POOL_CONFIG_BUCKET 以开关调度统计",
+      "en": "Set POOL_CONFIG_BUCKET to toggle analytics",
+      "fr": "Définissez POOL_CONFIG_BUCKET pour basculer l'analytique",
+      "ru": "Задайте POOL_CONFIG_BUCKET для переключения аналитики",
+      "es": "Configure POOL_CONFIG_BUCKET para alternar la analítica",
+      "ja": "統計を切り替えるには POOL_CONFIG_BUCKET を設定してください",
+      "ar": "عيّن POOL_CONFIG_BUCKET لتبديل التحليلات"
+    },
+    "flash.need_apps_secret": {
+      "zh": "请配置 GITHUB_APPS_SECRET 以在面板管理 GitHub 应用",
+      "en": "Set GITHUB_APPS_SECRET to manage GitHub Apps from /admin",
+      "fr": "Définissez GITHUB_APPS_SECRET pour gérer les GitHub Apps",
+      "ru": "Задайте GITHUB_APPS_SECRET для управления GitHub App",
+      "es": "Configure GITHUB_APPS_SECRET para gestionar GitHub Apps",
+      "ja": "GitHub アプリ管理には GITHUB_APPS_SECRET の設定が必要です",
+      "ar": "عيّن GITHUB_APPS_SECRET لإدارة تطبيقات GitHub"
+    },
+    "flash.invalid_instance": {
+      "zh": "无效的实例名称",
+      "en": "Invalid instance name",
+      "fr": "Nom d'instance invalide",
+      "ru": "Недопустимое имя инстанса",
+      "es": "Nombre de instancia inválido",
+      "ja": "無効なインスタンス名です",
+      "ar": "اسم الجهاز غير صالح"
+    },
+    "flash.unknown_pool_zone": {
+      "zh": "未知的工作池或可用区",
+      "en": "Unknown pool or zone",
+      "fr": "Pool ou zone inconnu",
+      "ru": "Неизвестный пул или зона",
+      "es": "Pool o zona desconocidos",
+      "ja": "不明なプールまたはゾーンです",
+      "ar": "مجموعة أو منطقة غير معروفة"
+    },
+    "flash.deleted_instance": {
+      "zh": "已销毁实例 {name}",
+      "en": "Deleted {name}",
+      "fr": "Instance {name} supprimée",
+      "ru": "Инстанс {name} удалён",
+      "es": "Instancia {name} eliminada",
+      "ja": "インスタンス {name} を削除しました",
+      "ar": "تم حذف الجهاز {name}"
+    },
+    "flash.removed_app": {
+      "zh": "已移除 GitHub 应用 {key}",
+      "en": "Removed GitHub App {key}",
+      "fr": "GitHub App {key} retirée",
+      "ru": "Приложение GitHub {key} удалено",
+      "es": "GitHub App {key} eliminada",
+      "ja": "GitHub アプリ {key} を削除しました",
+      "ar": "تمت إزالة تطبيق GitHub {key}"
+    },
+    "flash.app_pending_block": {
+      "zh": "GitHub 应用 {key} 仍有进行中或待重试操作，暂不可移除",
+      "en": "Cannot remove GitHub App {key} while pending operations or retries exist",
+      "fr": "Impossible de retirer {key} tant que des opérations sont en attente",
+      "ru": "Нельзя удалить {key}, пока есть незавершённые операции",
+      "es": "No se puede eliminar {key} mientras existan operaciones pendientes",
+      "ja": "保留中の操作があるため GitHub アプリ {key} を削除できません",
+      "ar": "لا يمكن إزالة {key} لوجود عمليات قيد الانتظار"
+    },
+    "flash.updated_pool": {
+      "zh": "已更新工作池 {key}",
+      "en": "Updated {key}",
+      "fr": "Pool {key} mis à jour",
+      "ru": "Пул {key} обновлён",
+      "es": "Pool {key} actualizado",
+      "ja": "プール {key} を更新しました",
+      "ar": "تم تحديث المجموعة {key}"
+    },
+    "aria.help": {
+      "zh": "帮助说明",
+      "en": "Help",
+      "fr": "Aide",
+      "ru": "Справка",
+      "es": "Ayuda",
+      "ja": "ヘルプ",
+      "ar": "مساعدة"
+    },
+    "aria.refresh": {
+      "zh": "刷新",
+      "en": "Refresh",
+      "fr": "Actualiser",
+      "ru": "Обновить",
+      "es": "Actualizar",
+      "ja": "更新",
+      "ar": "تحديث"
+    },
+    "aria.close": {
+      "zh": "关闭",
+      "en": "Close",
+      "fr": "Fermer",
+      "ru": "Закрыть",
+      "es": "Cerrar",
+      "ja": "閉じる",
+      "ar": "إغلاق"
+    },
+    "vm.status.stopped": {
+      "zh": "已停止",
+      "en": "Stopped",
+      "fr": "Arrêtée",
+      "ru": "Остановлена",
+      "es": "Detenida",
+      "ja": "停止済み",
+      "ar": "متوقف"
+    },
+    "vm.status.suspending": {
+      "zh": "挂起中",
+      "en": "Suspending",
+      "fr": "Mise en veille",
+      "ru": "Приостановка",
+      "es": "Suspendiendo",
+      "ja": "一時停止中",
+      "ar": "جارٍ التعليق"
+    },
+    "vm.status.suspended": {
+      "zh": "已挂起",
+      "en": "Suspended",
+      "fr": "En veille",
+      "ru": "Приостановлена",
+      "es": "Suspendida",
+      "ja": "一時停止済み",
+      "ar": "معلّق"
+    },
+    "vm.status.repairing": {
+      "zh": "修复中",
+      "en": "Repairing",
+      "fr": "Réparation",
+      "ru": "Восстановление",
+      "es": "Reparando",
+      "ja": "修復中",
+      "ar": "قيد الإصلاح"
+    },
+    "action.removed": {
+      "zh": "已移除",
+      "en": "removed",
+      "fr": "supprimé",
+      "ru": "удалён",
+      "es": "eliminado",
+      "ja": "削除済み",
+      "ar": "تمت الإزالة"
+    },
+    "action.archived": {
+      "zh": "已归档",
+      "en": "archived",
+      "fr": "archivé",
+      "ru": "архивирован",
+      "es": "archivado",
+      "ja": "アーカイブ済み",
+      "ar": "تمت الأرشفة"
+    },
+    "flash.pool_added_active": {
+      "zh": "已添加池 {key}（{project}）· 运行中",
+      "en": "Added {key} ({project}) · active",
+      "fr": "Pool {key} ajouté ({project}) · actif",
+      "ru": "Пул {key} добавлен ({project}) · активен",
+      "es": "Pool {key} añadido ({project}) · activo",
+      "ja": "プール {key}（{project}）を追加しました · 稼働中",
+      "ar": "تمت إضافة المجموعة {key} ({project}) · نشط"
+    },
+    "flash.pool_added_paused": {
+      "zh": "已添加池 {key} 并暂设为暂停，待 Worker 权限与模板通过预检 · {failed}",
+      "en": "Added {key} as Paused until worker IAM/templates pass preflight · {failed}",
+      "fr": "Pool {key} ajouté en pause en attendant la validation IAM/modèles · {failed}",
+      "ru": "Пул {key} добавлен на паузе до прохождения проверки IAM/шаблонов · {failed}",
+      "es": "Pool {key} añadido en pausa hasta aprobar la verificación IAM/plantillas · {failed}",
+      "ja": "プール {key} を一時停止状態で追加しました（IAM・テンプレート検証待ち）· {failed}",
+      "ar": "تمت إضافة المجموعة {key} مؤقتاً بحالة إيقاف حتى تنجح فحوصات الصلاحيات والقوالب · {failed}"
+    },
+    "flash.pool_add_failed": {
+      "zh": "添加池失败：{error}",
+      "en": "Add pool failed: {error}",
+      "fr": "Échec de l'ajout du pool : {error}",
+      "ru": "Не удалось добавить пул: {error}",
+      "es": "Error al añadir el pool: {error}",
+      "ja": "プールの追加に失敗しました: {error}",
+      "ar": "فشلت إضافة المجموعة: {error}"
+    },
+    "flash.save_failed": {
+      "zh": "保存失败：{error}",
+      "en": "Save failed: {error}",
+      "fr": "Échec de l'enregistrement : {error}",
+      "ru": "Ошибка сохранения: {error}",
+      "es": "Error al guardar: {error}",
+      "ja": "保存に失敗しました: {error}",
+      "ar": "فشل الحفظ: {error}"
+    },
+    "flash.pool_not_found": {
+      "zh": "未找到池 '{key}'",
+      "en": "Pool '{key}' not found",
+      "fr": "Pool « {key} » introuvable",
+      "ru": "Пул «{key}» не найден",
+      "es": "No se encontró el pool '{key}'",
+      "ja": "プール '{key}' が見つかりません",
+      "ar": "المجموعة '{key}' غير موجودة"
+    },
+    "flash.toggle_failed": {
+      "zh": "切换状态失败：{error}",
+      "en": "Toggle failed: {error}",
+      "fr": "Échec du basculement : {error}",
+      "ru": "Не удалось переключить состояние: {error}",
+      "es": "Error al cambiar el estado: {error}",
+      "ja": "状態の切り替えに失敗しました: {error}",
+      "ar": "فشل تبديل الحالة: {error}"
+    },
+    "flash.pool_removed_action": {
+      "zh": "{key}：{action}",
+      "en": "{key}: {action}",
+      "fr": "{key} : {action}",
+      "ru": "{key}: {action}",
+      "es": "{key}: {action}",
+      "ja": "{key}: {action}",
+      "ar": "{key}: {action}"
+    },
+    "flash.remove_failed": {
+      "zh": "移除失败：{error}",
+      "en": "Remove failed: {error}",
+      "fr": "Échec de la suppression : {error}",
+      "ru": "Ошибка удаления: {error}",
+      "es": "Error al eliminar: {error}",
+      "ja": "削除に失敗しました: {error}",
+      "ar": "فشلت الإزالة: {error}"
+    },
+    "flash.pool_check_ok": {
+      "zh": "{key} 检查通过 · {quotas} · {templates}",
+      "en": "{key} OK · {quotas} · {templates}",
+      "fr": "{key} OK · {quotas} · {templates}",
+      "ru": "{key} ОК · {quotas} · {templates}",
+      "es": "{key} OK · {quotas} · {templates}",
+      "ja": "{key} 正常 · {quotas} · {templates}",
+      "ar": "{key} سليم · {quotas} · {templates}"
+    },
+    "flash.pool_check_fail": {
+      "zh": "{key} 检查失败 · {detail}",
+      "en": "{key} FAIL · {detail}",
+      "fr": "{key} ÉCHEC · {detail}",
+      "ru": "{key} ОШИБКА · {detail}",
+      "es": "{key} FALLO · {detail}",
+      "ja": "{key} 失敗 · {detail}",
+      "ar": "{key} فشل · {detail}"
+    },
+    "flash.delete_failed": {
+      "zh": "删除失败：{error}",
+      "en": "Delete failed: {error}",
+      "fr": "Échec de la suppression : {error}",
+      "ru": "Ошибка удаления: {error}",
+      "es": "Error al eliminar: {error}",
+      "ja": "削除に失敗しました: {error}",
+      "ar": "فشل الحذف: {error}"
+    },
+    "flash.reconcile_failed": {
+      "zh": "补拉失败：{error}",
+      "en": "Reconcile failed: {error}",
+      "fr": "Échec du rattrapage : {error}",
+      "ru": "Ошибка сверки: {error}",
+      "es": "Error al reconciliar: {error}",
+      "ja": "再調整に失敗しました: {error}",
+      "ar": "فشلت المزامنة: {error}"
+    },
+    "flash.app_not_found": {
+      "zh": "未找到 GitHub App '{key}'",
+      "en": "GitHub App '{key}' not found",
+      "fr": "GitHub App « {key} » introuvable",
+      "ru": "GitHub App «{key}» не найден",
+      "es": "No se encontró GitHub App '{key}'",
+      "ja": "GitHub App '{key}' が見つかりません",
+      "ar": "تطبيق GitHub '{key}' غير موجود"
+    },
+    "flash.app_waiting_install": {
+      "zh": "应用 {key}：等待在 GitHub 完成安装（当前发现 {count} 个）{hint}",
+      "en": "App {key}: waiting for GitHub installation ({count} found){hint}",
+      "fr": "App {key} : en attente d'installation sur GitHub ({count} trouvée(s)){hint}",
+      "ru": "App {key}: ожидание установки в GitHub (найдено: {count}){hint}",
+      "es": "App {key}: esperando instalación en GitHub ({count} encontrada(s)){hint}",
+      "ja": "App {key}: GitHub でのインストール待ち（{count} 件検出）{hint}",
+      "ar": "التطبيق {key}: بانتظار التثبيت على GitHub (تم العثور على {count}){hint}"
+    },
+    "flash.app_check_ok": {
+      "zh": "应用 {key} 检查通过 · App {app_id} · Installation {installation_id}",
+      "en": "App {key} OK · App {app_id} · Installation {installation_id}",
+      "fr": "App {key} OK · App {app_id} · Installation {installation_id}",
+      "ru": "App {key} ОК · App {app_id} · Installation {installation_id}",
+      "es": "App {key} OK · App {app_id} · Installation {installation_id}",
+      "ja": "App {key} 正常 · App {app_id} · Installation {installation_id}",
+      "ar": "التطبيق {key} سليم · App {app_id} · Installation {installation_id}"
+    },
+    "flash.app_check_fail": {
+      "zh": "应用 {key} 检查失败 · {error}",
+      "en": "App {key} FAIL · {error}",
+      "fr": "App {key} ÉCHEC · {error}",
+      "ru": "App {key} ОШИБКА · {error}",
+      "es": "App {key} FALLO · {error}",
+      "ja": "App {key} 失敗 · {error}",
+      "ar": "التطبيق {key} فشل · {error}"
+    },
+    "flash.app_remove_failed": {
+      "zh": "移除 GitHub App 失败：{error}",
+      "en": "Remove GitHub App failed: {error}",
+      "fr": "Échec de la suppression du GitHub App : {error}",
+      "ru": "Не удалось удалить GitHub App: {error}",
+      "es": "Error al eliminar GitHub App: {error}",
+      "ja": "GitHub App の削除に失敗しました: {error}",
+      "ar": "فشلت إزالة تطبيق GitHub: {error}"
+    },
+    "flash.app_callback_invalid": {
+      "zh": "GitHub App 回调状态已过期或无效",
+      "en": "GitHub App callback state expired or invalid",
+      "fr": "L'état de rappel GitHub App a expiré ou est invalide",
+      "ru": "Состояние обратного вызова GitHub App истекло или недействительно",
+      "es": "El estado de retorno de GitHub App caducó o no es válido",
+      "ja": "GitHub App コールバック状態が期限切れまたは無効です",
+      "ar": "حالة استدعاء تطبيق GitHub منتهية الصلاحية أو غير صالحة"
+    },
+    "flash.app_created_sync": {
+      "zh": "已创建 GitHub App {key}（App ID {app_id}），请在 GitHub 完成安装后点击同步",
+      "en": "Created GitHub App {key} (App ID {app_id}); install it on GitHub and click Sync",
+      "fr": "GitHub App {key} créé (App ID {app_id}) ; installez-le sur GitHub puis cliquez sur Synchroniser",
+      "ru": "GitHub App {key} создан (App ID {app_id}); установите его в GitHub и нажмите «Синхронизировать»",
+      "es": "GitHub App {key} creado (App ID {app_id}); instálalo en GitHub y pulsa Sincronizar",
+      "ja": "GitHub App {key}（App ID {app_id}）を作成しました。GitHub でインストール後に同期をクリックしてください",
+      "ar": "تم إنشاء تطبيق GitHub {key} (App ID {app_id})؛ ثبّته على GitHub ثم اضغط مزامنة"
+    },
+    "flash.app_create_failed": {
+      "zh": "创建 GitHub App 失败：{error}",
+      "en": "GitHub App creation failed: {error}",
+      "fr": "Échec de la création du GitHub App : {error}",
+      "ru": "Не удалось создать GitHub App: {error}",
+      "es": "Error al crear GitHub App: {error}",
+      "ja": "GitHub App の作成に失敗しました: {error}",
+      "ar": "فشل إنشاء تطبيق GitHub: {error}"
+    },
+    "flash.app_install_expired": {
+      "zh": "GitHub 安装回调已过期或缺少待绑定状态",
+      "en": "GitHub installation callback expired or missing pending state",
+      "fr": "Le rappel d'installation GitHub a expiré ou l'état en attente est manquant",
+      "ru": "Обратный вызов установки GitHub истёк или отсутствует ожидающее состояние",
+      "es": "El retorno de instalación de GitHub caducó o falta el estado pendiente",
+      "ja": "GitHub インストールコールバックが期限切れ、または待機状態がありません",
+      "ar": "انتهت صلاحية استدعاء تثبيت GitHub أو أن الحالة المعلقة مفقودة"
+    },
+    "flash.app_install_mismatch": {
+      "zh": "未找到待绑定的 GitHub App '{key}' 或状态不匹配",
+      "en": "Pending GitHub App '{key}' not found or mismatched",
+      "fr": "GitHub App en attente « {key} » introuvable ou non concordant",
+      "ru": "Ожидающий GitHub App «{key}» не найден или не совпадает",
+      "es": "GitHub App pendiente '{key}' no encontrado o no coincide",
+      "ja": "待機中の GitHub App '{key}' が見つからないか一致しません",
+      "ar": "تطبيق GitHub المعلق '{key}' غير موجود أو غير متطابق"
+    },
+    "flash.app_connected": {
+      "zh": "已接入 GitHub App {key}（{account}）· Installation {installation_id}",
+      "en": "Connected GitHub App {key} ({account}) · Installation {installation_id}",
+      "fr": "GitHub App {key} connecté ({account}) · Installation {installation_id}",
+      "ru": "GitHub App {key} подключён ({account}) · Installation {installation_id}",
+      "es": "GitHub App {key} conectado ({account}) · Installation {installation_id}",
+      "ja": "GitHub App {key}（{account}）を接続しました · Installation {installation_id}",
+      "ar": "تم ربط تطبيق GitHub {key} ({account}) · Installation {installation_id}"
+    },
+    "flash.app_bind_failed": {
+      "zh": "绑定 Installation {installation_id} 失败：{error}",
+      "en": "Failed to bind installation {installation_id}: {error}",
+      "fr": "Échec de la liaison de l'installation {installation_id} : {error}",
+      "ru": "Не удалось привязать установку {installation_id}: {error}",
+      "es": "Error al vincular la instalación {installation_id}: {error}",
+      "ja": "Installation {installation_id} の紐付けに失敗しました: {error}",
+      "ar": "فشل ربط التثبيت {installation_id}: {error}"
+    }
+  }
+}

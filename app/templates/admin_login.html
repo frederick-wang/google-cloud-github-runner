@@ -1,0 +1,59 @@
+<!DOCTYPE html>
+<html lang="{{ lang }}" data-lang="{{ lang }}" dir="{{ lang_dir }}">
+
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <meta name="robots" content="noindex, nofollow">
+    <link rel="stylesheet" href="{{ url_for('static', filename='css/default.css') }}">
+    <title>{{ t('app.title') }}</title>
+</head>
+
+<body class="admin-login-body">
+    <main class="container login-box">
+        <div class="login-header">
+            <h1 data-i18n="app.title">{{ t('app.title') }}</h1>
+            <div class="ui-select" id="lang-select" data-select-kind="lang">
+                <button type="button" class="btn-ghost ui-select-trigger" id="lang-select-trigger"
+                    aria-haspopup="listbox" aria-expanded="false" aria-controls="lang-select-menu"
+                    data-tip="tip.lang_select">
+                    <svg class="ui-select-icon" viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="8" cy="8" r="6.25"/><path d="M1.75 8h12.5"/><path d="M8 1.75c1.7 1.9 2.6 4 2.6 6.25S9.7 12.35 8 14.25C6.3 12.35 5.4 10.25 5.4 8S6.3 3.65 8 1.75Z"/></svg>
+                    <span class="ui-select-value" id="lang-select-label">{{ lang_label }}</span>
+                    <svg class="ui-select-chevron" viewBox="0 0 16 16" width="12" height="12" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4.25 6.25 8 10l3.75-3.75"/></svg>
+                </button>
+                <div class="ui-select-menu" id="lang-select-menu" role="listbox" tabindex="-1" hidden>
+                    {% for item in languages %}
+                    <button type="button" class="ui-select-option" role="option"
+                        data-value="{{ item.code }}" lang="{{ item.code }}"
+                        aria-selected="{{ 'true' if item.code == lang else 'false' }}">
+                        <span class="ui-select-option-label">{{ item.label }}</span>
+                        <svg class="ui-select-check" viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3.5 8.5 6.5 11.5 12.5 4.75"/></svg>
+                    </button>
+                    {% endfor %}
+                </div>
+            </div>
+        </div>
+        {% if locked %}
+        <div class="flash flash-warning" data-i18n="login.locked">{{ t('login.locked') }}</div>
+        {% else %}
+        {% if error %}
+        <div class="flash flash-error" {% if error_key %}data-i18n="{{ error_key }}"{% endif %}>{{ error }}</div>
+        {% endif %}
+        <form method="post" action="{{ url_for('admin.login') }}" class="login-form">
+            <input type="password" name="password"
+                placeholder="{{ t('login.password_placeholder') }}"
+                data-ph="login.password_placeholder"
+                data-tip="tip.login_password"
+                autocomplete="current-password" required autofocus class="cell-input ltr-input">
+            <button type="submit" class="btn-primary"
+                data-i18n="login.sign_in"
+                data-tip="tip.login_submit">{{ t('login.sign_in') }}</button>
+        </form>
+        {% endif %}
+    </main>
+    <div id="ui-tooltip" class="ui-tooltip" role="tooltip" popover="manual" hidden></div>
+    <script id="i18n-catalog" type="application/json">{{ i18n_catalog | tojson }}</script>
+    <script src="{{ url_for('static', filename='js/admin.js') }}" defer></script>
+</body>
+
+</html>

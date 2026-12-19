@@ -862,3 +862,50 @@ class TestMultiPoolWebhookLifecycle:
         assert service._handle_queued_job.call_args.kwargs["app_key"] == "healthy"
         pending_after, _ = store.load_pending()
         assert pending_after["queued_retries"] == []
+
+    @patch("app.services.webhook_service.GCloudClient")
+    @patch("app.services.webhook_service.GitHubClient")
+    def test_completed_job_emits_template_repo_and_app_key(
+        self, _mock_gh_class, mock_gc_class, tmp_path
+    ):
+        from app.services.pool_service import PoolStore
+
+        store = PoolStore(local_path=str(tmp_path))
+        store.save_config(
+            {
+                "analytics_firestore_enabled": True,
+                "pools": [
+                    {
+                        "key": "p2",
+                        "project_id": "example-p2",
+                        "zones": ["asia-east2-a"],
+                        "weight": 50,
+                        "enabled": True,
+                    }
+                ],
+            }
+        )
+        mock_gc_class.return_value.delete_runner_instance.return_value = True
+
+        service = WebhookService(pool_store=store)
+        service.app_key = "org"
+        emitted = []
+        service._emit_analytics = lambda **ev: emitted.append(ev)
+
+        payload = {
+            "action": "completed",
+            "workflow_job": {
+                "runner_name": "gcp-runner-p2-1122334455667788",
+                "labels": ["self-hosted", "gcp-std"],
+            },
+            "repository": {"full_name": "example-org/example-repo"},
+        }
+        res = service.handle_workflow_job(payload, delivery_id="deliv-done")
+
+        assert res == {"action": "deleted", "runner_name": "gcp-runner-p2-1122334455667788"}
+        assert len(emitted) == 1
+        assert emitted[0]["outcome"] == "completed"
+        assert emitted[0]["template"] == "gcp-std"
+        assert emitted[0]["repo"] == "example-org/example-repo"
+        assert emitted[0]["app_key"] == "org"
+        assert emitted[0]["pool_key"] == "p2"

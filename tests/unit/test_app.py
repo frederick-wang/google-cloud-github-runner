@@ -15,14 +15,18 @@ class TestAppFactory:
 
         blueprint_names = [bp.name for bp in app.blueprints.values()]
 
+        assert 'admin' in blueprint_names
         assert 'setup' in blueprint_names
         assert 'webhook' in blueprint_names
 
-    def test_app_config(self):
-        """Test app configuration."""
+    def test_app_config(self, monkeypatch):
+        """Test app configuration including empty SECRET_KEY fallback."""
+        monkeypatch.setenv('SECRET_KEY', '')
         app = create_app()
 
         assert app.template_folder.endswith('templates')
+        assert app.config['SESSION_REFRESH_EACH_REQUEST'] is False
+        assert bool(app.config['SECRET_KEY']) is True
 
     def test_index_route(self):
         """Test index route."""

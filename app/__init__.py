@@ -11,17 +11,18 @@ def create_app():
     """Application factory pattern for creating Flask app."""
     app = Flask(__name__, template_folder='templates')
 
-    # Configure secret key for sessions
-    app.config['SECRET_KEY'] = os.environ.get('SECRET_KEY', secrets.token_hex(32))
+    # Configure secret key for sessions (treat empty env string as unset)
+    app.config['SECRET_KEY'] = os.environ.get('SECRET_KEY') or secrets.token_hex(32)
 
     # Disable debug mode in production
     app.config['DEBUG'] = False
     app.config['TESTING'] = False
 
     # Security configurations
-    app.config['SESSION_COOKIE_SECURE'] = True
+    app.config['SESSION_COOKIE_SECURE'] = os.environ.get('SESSION_COOKIE_SECURE', 'true').lower() != 'false'
     app.config['SESSION_COOKIE_HTTPONLY'] = True
     app.config['SESSION_COOKIE_SAMESITE'] = 'Lax'
+    app.config['SESSION_REFRESH_EACH_REQUEST'] = False
     app.config['PERMANENT_SESSION_LIFETIME'] = 3600  # 1 hour
     app.config['MAX_CONTENT_LENGTH'] = 64 * 1024  # 64 KB
 
@@ -49,9 +50,11 @@ def create_app():
         return send_from_directory(icon_path, 'favicon.ico', mimetype='image/vnd.microsoft.icon')
 
     # Register blueprints
+    from app.routes.admin import admin_bp
     from app.routes.setup import setup_bp
     from app.routes.webhook import webhook_bp
 
+    app.register_blueprint(admin_bp)
     app.register_blueprint(setup_bp)
     app.register_blueprint(webhook_bp)
 
