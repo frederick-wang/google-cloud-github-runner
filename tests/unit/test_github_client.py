@@ -288,7 +288,14 @@ class TestGitHubClientEnhancements:
         jobs_10.json.return_value = {
             "jobs": [
                 {"id": 100, "status": "queued", "labels": ["Dependabot"], "created_at": "2020-01-01T00:00:00Z"},
-                {"id": 101, "status": "queued", "labels": ["gcp-mid"], "created_at": "2020-01-01T00:00:00Z"},
+                {
+                    "id": 101,
+                    "run_id": 10,
+                    "status": "queued",
+                    "labels": ["gcp-mid"],
+                    "html_url": "https://github.com/org/repo/actions/runs/10/job/101",
+                    "created_at": "2020-01-01T00:00:00Z",
+                },
             ]
         }
         jobs_11 = MagicMock()
@@ -303,6 +310,8 @@ class TestGitHubClientEnhancements:
         snapshot = client.list_runner_jobs_snapshot()
 
         assert [j["template"] for j in snapshot["queued"]] == ["dependabot", "gcp-mid"]
+        assert snapshot["queued"][1]["run_id"] == 10
+        assert snapshot["queued"][1]["job_url"] == "https://github.com/org/repo/actions/runs/10/job/101"
         assert snapshot["in_progress_counts"] == {"gcp-mid": 1}
 
     @patch("app.clients.github_client.requests.get")

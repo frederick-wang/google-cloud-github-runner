@@ -19,6 +19,7 @@ from app.services.pool_service import (
     select_targets,
     set_cooldown,
 )
+from app.utils.security import sanitize_github_job_url
 
 logger = logging.getLogger(__name__)
 
@@ -29,6 +30,8 @@ WEBHOOK_FAILOVER_BUDGET_SECONDS = 5.5
 DELIVERY_CHECK_INTERVAL_SECONDS = 300.0
 FULL_SWEEP_INTERVAL_SECONDS = 900.0
 STALE_PENDING_SECONDS = 1800.0
+ANALYTICS_EMIT_TIMEOUT = 1.5
+ANALYTICS_EMIT_BUDGET_SECONDS = 2.0
 
 
 class WebhookService:
@@ -75,6 +78,8 @@ class WebhookService:
         repo_name = payload.get("repository", {}).get("full_name")
         org_name = payload.get("organization", {}).get("login")
         job_id = workflow_job.get("id")
+        run_id = workflow_job.get("run_id")
+        job_url = sanitize_github_job_url(workflow_job.get("html_url"))
 
         logger.info(
             "Processing workflow_job action: %s for %s, delivery_id: %s",
@@ -97,6 +102,8 @@ class WebhookService:
                     org_name,
                     delivery_id=delivery_id,
                     job_id=job_id,
+                    run_id=run_id,
+                    job_url=job_url,
                 )
                 if instance_name is None and self.pool_store.is_persistent and (org_name or repo_name):
                     return {"action": "queued", "runner_name": None}
@@ -135,13 +142,29 @@ class WebhookService:
                 delivery_id,
             )
 
-    def _emit_analytics(self, **event):
-        if not self.pool_store.is_persistent or not self.pool_store.is_analytics_enabled():
-            return
+    def _emit_analytics(self, _timeout=ANALYTICS_EMIT_TIMEOUT, **event):
         try:
-            AnalyticsService().record_event(event)
+            if not self.pool_store.is_persistent or not self.pool_store.is_analytics_enabled():
+                return
+            AnalyticsService().record_event(event, timeout=_timeout)
         except Exception as e:
             logger.warning("Analytics event emission failed: %s", e)
+
+    def _emit_deferred_event(self, event, deadline):
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            logger.warning("Skipping deferred analytics event after emit budget")
+            return
+        self._emit_analytics(_timeout=min(ANALYTICS_EMIT_TIMEOUT, remaining), **event)
+
+    def _emit_deferred_analytics(self, events):
+        deadline = time.monotonic() + ANALYTICS_EMIT_BUDGET_SECONDS
+        for event in events:
+            if event.get("outcome") == "created":
+                self._emit_deferred_event(event, deadline)
+        for event in events:
+            if event.get("outcome") != "created":
+                self._emit_deferred_event(event, deadline)
 
     def _record_cooldown_if_capacity_error(self, err, project_id, zone):
         if isinstance(err, GCEApiError):
@@ -152,7 +175,7 @@ class WebhookService:
 
     def _record_inflight_op(
         self, op_name, pool_key, project_id, zone, instance_name, runner_id,
-        template_name, repo_name, org_name, app_key, job_id
+        template_name, repo_name, org_name, app_key, job_id, run_id=None, job_url=""
     ):
         if not self.pool_store.is_persistent or not op_name:
             return
@@ -168,6 +191,8 @@ class WebhookService:
             "org": org_name,
             "app_key": app_key,
             "job_id": job_id,
+            "run_id": run_id,
+            "job_url": job_url,
             "created_at": time.time(),
         }
         try:
@@ -175,7 +200,9 @@ class WebhookService:
         except Exception as e:
             logger.warning("Failed to record inflight op %s: %s", op_name, e)
 
-    def _record_queued_retry(self, template_name, repo_name, org_name, app_key, job_id):
+    def _record_queued_retry(
+        self, template_name, repo_name, org_name, app_key, job_id, run_id=None, job_url=""
+    ):
         if not self.pool_store.is_persistent:
             return
         entry = {
@@ -184,6 +211,8 @@ class WebhookService:
             "org": org_name,
             "app_key": app_key,
             "job_id": job_id,
+            "run_id": run_id,
+            "job_url": job_url,
             "created_at": time.time(),
         }
 
@@ -207,8 +236,11 @@ class WebhookService:
         job_id=None,
         gh_client=None,
         app_key=None,
+        run_id=None,
+        job_url="",
     ):
         """Spawn an ephemeral runner VM for a queued workflow job."""
+        job_url = sanitize_github_job_url(job_url)
         scope = self._scope_for(org_name, repo_name)
         if scope is None:
             logger.error(
@@ -238,60 +270,100 @@ class WebhookService:
                 template_name,
                 delivery_id,
             )
-            self._record_queued_retry(template_name, repo_name, org_name, active_app_key, job_id)
+            self._record_queued_retry(
+                template_name,
+                repo_name,
+                org_name,
+                active_app_key,
+                job_id,
+                run_id=run_id,
+                job_url=job_url,
+            )
             return None
 
         deadline = time.monotonic() + WEBHOOK_FAILOVER_BUDGET_SECONDS if not wait_for_operation else None
         attempted_any = False
+        analytics_events = []
 
-        for pool, zone in targets:
-            if deadline is not None and attempted_any and time.monotonic() >= deadline:
-                logger.warning("Webhook failover deadline reached for %s, delivery_id: %s", template_name, delivery_id)
-                break
-            attempted_any = True
-            try:
-                template = self.gcloud_client.find_template(
-                    template_name, project_id=pool.project_id, region=pool.region
-                )
-            except Exception as e:
-                logger.error(
-                    "Template lookup failed on pool %s (%s/%s): %s, delivery_id: %s",
-                    pool.key,
-                    pool.project_id,
-                    pool.region,
-                    e,
-                    delivery_id,
-                )
-                continue
+        try:
+            for pool, zone in targets:
+                if deadline is not None and attempted_any and time.monotonic() >= deadline:
+                    logger.warning("Webhook failover deadline reached for %s, delivery_id: %s", template_name, delivery_id)
+                    break
+                attempted_any = True
+                try:
+                    template = self.gcloud_client.find_template(
+                        template_name, project_id=pool.project_id, region=pool.region
+                    )
+                except Exception as e:
+                    logger.error(
+                        "Template lookup failed on pool %s (%s/%s): %s, delivery_id: %s",
+                        pool.key,
+                        pool.project_id,
+                        pool.region,
+                        e,
+                        delivery_id,
+                    )
+                    continue
 
-            if not template:
-                logger.warning(
-                    "No template '%s' in pool %s (%s/%s), skipping. delivery_id: %s",
-                    template_name,
-                    pool.key,
-                    pool.project_id,
-                    pool.region,
-                    delivery_id,
-                )
-                continue
+                if not template:
+                    logger.warning(
+                        "No template '%s' in pool %s (%s/%s), skipping. delivery_id: %s",
+                        template_name,
+                        pool.key,
+                        pool.project_id,
+                        pool.region,
+                        delivery_id,
+                    )
+                    continue
 
-            instance_name = self.gcloud_client.new_instance_name(template, pool_key=pool.key)
-            jit_config, runner_id = active_gh.generate_jit_config(
-                instance_name, [template_name], delivery_id=delivery_id, **scope
-            )
-            try:
-                created_name = self.gcloud_client.create_runner_instance(
-                    jit_config,
-                    template,
-                    instance_name,
-                    repo_name,
-                    delivery_id=delivery_id,
-                    runner_label=template_name,
-                    wait_for_operation=wait_for_operation,
-                    project_id=pool.project_id,
-                    zone=zone,
-                    app_key=active_app_key if is_multi_app_configured() else None,
+                instance_name = self.gcloud_client.new_instance_name(template, pool_key=pool.key)
+                jit_config, runner_id = active_gh.generate_jit_config(
+                    instance_name, [template_name], delivery_id=delivery_id, **scope
                 )
+                try:
+                    created_name = self.gcloud_client.create_runner_instance(
+                        jit_config,
+                        template,
+                        instance_name,
+                        repo_name,
+                        delivery_id=delivery_id,
+                        runner_label=template_name,
+                        wait_for_operation=wait_for_operation,
+                        project_id=pool.project_id,
+                        zone=zone,
+                        app_key=active_app_key if is_multi_app_configured() else None,
+                    )
+                except Exception as e:
+                    self._safe_delete_jit_runner(active_gh, runner_id, scope, delivery_id)
+                    self._record_cooldown_if_capacity_error(e, pool.project_id, zone)
+                    analytics_events.append(
+                        {
+                            "pool_key": pool.key,
+                            "project_id": pool.project_id,
+                            "zone": zone,
+                            "template": template_name,
+                            "repo": repo_name or "",
+                            "app_key": active_app_key,
+                            "runner_name": instance_name,
+                            "job_id": job_id,
+                            "run_id": run_id,
+                            "job_url": job_url,
+                            "outcome": "failover",
+                            "reason": getattr(e, "reason", "") or str(e)[:80],
+                        }
+                    )
+                    logger.warning(
+                        "Pool %s (%s/%s) failed for %s: %s; trying next pool. delivery_id: %s",
+                        pool.key,
+                        pool.project_id,
+                        zone,
+                        template_name,
+                        e,
+                        delivery_id,
+                    )
+                    continue
+
                 if not wait_for_operation:
                     op_name = getattr(self.gcloud_client, "last_operation_name", "")
                     if isinstance(op_name, str) and op_name:
@@ -307,44 +379,38 @@ class WebhookService:
                             org_name,
                             active_app_key,
                             job_id,
+                            run_id=run_id,
+                            job_url=job_url,
                         )
-                self._emit_analytics(
-                    pool_key=pool.key,
-                    project_id=pool.project_id,
-                    zone=zone,
-                    template=template_name,
-                    repo=repo_name or "",
-                    app_key=active_app_key,
-                    runner_name=created_name,
-                    outcome="created",
+                analytics_events.append(
+                    {
+                        "pool_key": pool.key,
+                        "project_id": pool.project_id,
+                        "zone": zone,
+                        "template": template_name,
+                        "repo": repo_name or "",
+                        "app_key": active_app_key,
+                        "runner_name": created_name,
+                        "job_id": job_id,
+                        "run_id": run_id,
+                        "job_url": job_url,
+                        "outcome": "created",
+                    }
                 )
                 return created_name
-            except Exception as e:
-                self._safe_delete_jit_runner(active_gh, runner_id, scope, delivery_id)
-                self._record_cooldown_if_capacity_error(e, pool.project_id, zone)
-                self._emit_analytics(
-                    pool_key=pool.key,
-                    project_id=pool.project_id,
-                    zone=zone,
-                    template=template_name,
-                    repo=repo_name or "",
-                    app_key=active_app_key,
-                    runner_name=instance_name,
-                    outcome="failover",
-                    reason=getattr(e, "reason", str(e)[:80]),
-                )
-                logger.warning(
-                    "Pool %s (%s/%s) failed for %s: %s; trying next pool. delivery_id: %s",
-                    pool.key,
-                    pool.project_id,
-                    zone,
-                    template_name,
-                    e,
-                    delivery_id,
-                )
 
-        self._record_queued_retry(template_name, repo_name, org_name, active_app_key, job_id)
-        return None
+            self._record_queued_retry(
+                template_name,
+                repo_name,
+                org_name,
+                active_app_key,
+                job_id,
+                run_id=run_id,
+                job_url=job_url,
+            )
+            return None
+        finally:
+            self._emit_deferred_analytics(analytics_events)
 
     def _spawn_single_project(
         self, template_name, repo_name, scope, gh_client, delivery_id=None, wait_for_operation=False
@@ -434,6 +500,11 @@ class WebhookService:
             return created
         finally:
             _reconcile_lock.release()
+            try:
+                if self.pool_store.is_persistent and self.pool_store.is_analytics_enabled():
+                    AnalyticsService().maybe_prune()
+            except Exception as e:
+                logger.warning("Analytics prune failed: %s", e)
 
     def _process_pending_state(self, gh_clients, default_gh, now):
         """Check inflight GCE operations and retry queued jobs from pending.json."""
@@ -473,6 +544,21 @@ class WebhookService:
 
             # Definitively failed asynchronously on GCE: apply cooldown, clean up JIT, and re-queue if still queued.
             self._record_cooldown_if_capacity_error(status_info["error"], op["project_id"], op["zone"])
+            op_error = status_info["error"]
+            self._emit_analytics(
+                pool_key=op.get("pool_key"),
+                project_id=op.get("project_id"),
+                zone=op.get("zone"),
+                template=op.get("template_name", ""),
+                repo=op.get("repo") or "",
+                app_key=op.get("app_key") or self.app_key,
+                runner_name=op.get("instance_name"),
+                job_id=op.get("job_id"),
+                run_id=op.get("run_id"),
+                job_url=sanitize_github_job_url(op.get("job_url", "")),
+                outcome="failover",
+                reason=getattr(op_error, "reason", "") or str(op_error)[:80],
+            )
             entry_app_key = op.get("app_key")
             gh_client = gh_clients.get(entry_app_key) if entry_app_key else default_gh
             if gh_client is None:
@@ -496,6 +582,8 @@ class WebhookService:
                         "org": op.get("org"),
                         "app_key": op.get("app_key", "default"),
                         "job_id": op.get("job_id"),
+                        "run_id": op.get("run_id"),
+                        "job_url": op.get("job_url", ""),
                         "created_at": op.get("created_at", now),
                     }
                 )
@@ -529,6 +617,8 @@ class WebhookService:
                     delivery_id="reconcile-retry",
                     wait_for_operation=True,
                     job_id=item.get("job_id"),
+                    run_id=item.get("run_id"),
+                    job_url=item.get("job_url", ""),
                     gh_client=gh_client,
                     app_key=item.get("app_key", "default"),
                 )
@@ -573,12 +663,27 @@ class WebhookService:
             deficit = len(template_jobs) - unmatched_vms
             for job in template_jobs[: max(0, deficit)]:
                 try:
-                    kwargs = {"delivery_id": "reconcile", "wait_for_operation": True}
                     if self.pool_store.is_persistent:
-                        kwargs["job_id"] = job.get("job_id")
-                        kwargs["gh_client"] = gh_client
-                        kwargs["app_key"] = app_key
-                    name = self._handle_queued_job(template, job["repo"], job.get("org"), **kwargs)
+                        name = self._handle_queued_job(
+                            template,
+                            job["repo"],
+                            job.get("org"),
+                            delivery_id="reconcile",
+                            wait_for_operation=True,
+                            job_id=job.get("job_id"),
+                            run_id=job.get("run_id"),
+                            job_url=job.get("job_url", ""),
+                            gh_client=gh_client,
+                            app_key=app_key,
+                        )
+                    else:
+                        name = self._handle_queued_job(
+                            template,
+                            job["repo"],
+                            job.get("org"),
+                            delivery_id="reconcile",
+                            wait_for_operation=True,
+                        )
                     if name:
                         created.append(name)
                 except Exception as e:
@@ -633,6 +738,11 @@ class WebhookService:
         runner_name = workflow_job.get("runner_name")
         template_name = match_runner_label(workflow_job.get("labels") or []) or ""
         effective_repo = repo_name or ""
+        job_id = workflow_job.get("id")
+        run_id = workflow_job.get("run_id")
+        job_url = sanitize_github_job_url(workflow_job.get("html_url"))
+        job_started_at = workflow_job.get("started_at") if isinstance(workflow_job.get("started_at"), str) else ""
+        job_completed_at = workflow_job.get("completed_at") if isinstance(workflow_job.get("completed_at"), str) else ""
         logger.info("Job completed. Cleaning up runner: %s, delivery_id: %s", runner_name, delivery_id)
 
         if not runner_name:
@@ -655,6 +765,7 @@ class WebhookService:
         if pool_key:
             pool = self.pool_store.get_pool(pool_key)
             if pool:
+                had_error = False
                 for zone in pool.zones:
                     try:
                         deleted = self.gcloud_client.delete_runner_instance(
@@ -673,10 +784,16 @@ class WebhookService:
                                 repo=effective_repo,
                                 app_key=self.app_key,
                                 runner_name=runner_name,
+                                job_id=job_id,
+                                run_id=run_id,
+                                job_url=job_url,
+                                job_started_at=job_started_at,
+                                job_completed_at=job_completed_at,
                                 outcome="completed",
                             )
                             return runner_name
                     except Exception as e:
+                        had_error = True
                         logger.error(
                             "Failed to delete runner %s in %s/%s: %s, delivery_id: %s",
                             runner_name,
@@ -685,6 +802,22 @@ class WebhookService:
                             e,
                             delivery_id,
                         )
+                if pool.zones and not had_error:
+                    self._emit_analytics(
+                        pool_key=pool.key,
+                        project_id=pool.project_id,
+                        zone="",
+                        template=template_name,
+                        repo=effective_repo,
+                        app_key=self.app_key,
+                        runner_name=runner_name,
+                        job_id=job_id,
+                        run_id=run_id,
+                        job_url=job_url,
+                        job_started_at=job_started_at,
+                        job_completed_at=job_completed_at,
+                        outcome="completed",
+                    )
                 return runner_name
             logger.warning("Runner %s references unknown pool_key '%s'; falling back.", runner_name, pool_key)
 
@@ -713,6 +846,11 @@ class WebhookService:
                             repo=effective_repo,
                             app_key=self.app_key,
                             runner_name=runner_name,
+                            job_id=job_id,
+                            run_id=run_id,
+                            job_url=job_url,
+                            job_started_at=job_started_at,
+                            job_completed_at=job_completed_at,
                             outcome="completed",
                         )
                         return runner_name

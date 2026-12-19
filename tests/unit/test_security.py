@@ -1,6 +1,6 @@
 import os
 from unittest.mock import patch
-from app.utils.security import verify_github_signature
+from app.utils.security import sanitize_github_job_url, verify_github_signature
 
 
 class TestVerifyGitHubSignature:
@@ -96,3 +96,20 @@ class TestVerifyGitHubSignature:
         with patch.dict(os.environ, {'GITHUB_WEBHOOK_SECRET': secret}):
             result = verify_github_signature(payload, almost_correct_sig)
             assert result is False
+
+
+class TestSanitizeGitHubJobUrl:
+    def test_accepts_job_and_run_urls(self):
+        job_url = "https://github.com/org/repo/actions/runs/123456/job/789012"
+        run_url = "https://github.com/org/repo/actions/runs/123456"
+        assert sanitize_github_job_url(job_url) == job_url
+        assert sanitize_github_job_url(run_url) == run_url
+
+    def test_rejects_other_hosts_schemes_and_shapes(self):
+        assert sanitize_github_job_url("http://github.com/org/repo/actions/runs/1/job/2") == ""
+        assert sanitize_github_job_url("javascript:alert(1)") == ""
+        assert sanitize_github_job_url("https://github.example.com/org/repo/actions/runs/1/job/2") == ""
+        assert sanitize_github_job_url("https://github.com/org/repo/actions/runs/abc/job/2") == ""
+        assert sanitize_github_job_url("https://github.com/org/../actions/runs/1") == ""
+        assert sanitize_github_job_url("https://github.com/org/repo/actions/runs/１２３/job/４５６") == ""
+        assert sanitize_github_job_url(None) == ""

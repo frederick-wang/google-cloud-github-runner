@@ -11,6 +11,8 @@ import time
 import jwt
 import requests
 
+from app.utils.security import sanitize_github_job_url
+
 REQUEST_TIMEOUT = 30  # seconds
 DEFAULT_RUNNER_GROUP_ID = 1  # GitHub's built-in "Default" runner group
 TOKEN_REFRESH_MARGIN = 300  # refresh 5 minutes before expiry
@@ -300,6 +302,8 @@ class GitHubClient:
                                                 "repo": repo["name"],
                                                 "org": repo["org"],
                                                 "job_id": job.get("id"),
+                                                "run_id": job.get("run_id"),
+                                                "job_url": sanitize_github_job_url(job.get("html_url")),
                                                 "labels": labels,
                                                 "template": template,
                                                 "created_at": job.get("created_at"),

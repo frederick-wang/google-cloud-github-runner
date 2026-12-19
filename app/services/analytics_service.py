@@ -98,7 +98,7 @@ class AnalyticsService:
             return False, cmd
         return False, f"Firestore error ({resp.status_code}): {cmd}"
 
-    def record_event(self, event):
+    def record_event(self, event, timeout=FIRESTORE_TIMEOUT):
         """Record a runner lifecycle event non-fatally and prune periodically via free DELETE."""
         if not self.project_id:
             return False
@@ -111,7 +111,7 @@ class AnalyticsService:
                 "POST",
                 url,
                 json={"fields": _to_firestore_fields(payload)},
-                timeout=FIRESTORE_TIMEOUT,
+                timeout=timeout,
             )
             if resp.status_code >= 400:
                 logger.warning("Firestore record_event failed (%s): %s", resp.status_code, resp.text[:200])
@@ -120,18 +120,24 @@ class AnalyticsService:
             logger.warning("Firestore record_event exception: %s", e)
             return False
 
-        should_prune = False
         with self._counter_lock:
             AnalyticsService._write_counter += 1
+        return True
+
+    def maybe_prune(self, max_events=MAX_STORED_EVENTS):
+        """Prune old events when enough writes accumulated, for use outside webhook requests."""
+        should_prune = False
+        with self._counter_lock:
             if AnalyticsService._write_counter >= PRUNE_EVERY_N_WRITES:
                 AnalyticsService._write_counter = 0
                 should_prune = True
-        if should_prune:
-            try:
-                self.prune_old_events()
-            except Exception as e:
-                logger.warning("Firestore prune_old_events failed: %s", e)
-        return True
+        if not should_prune:
+            return 0
+        try:
+            return self.prune_old_events(max_events=max_events)
+        except Exception as e:
+            logger.warning("Firestore prune_old_events failed: %s", e)
+            return 0
 
     def prune_old_events(self, max_events=MAX_STORED_EVENTS):
         """Delete oldest events beyond max_events using ordinary REST DELETE (free-tier quota)."""
