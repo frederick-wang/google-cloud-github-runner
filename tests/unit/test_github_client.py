@@ -252,3 +252,98 @@ class TestGitHubClientDeliveryIdLogging:
         assert any(
             "gh-org-delivery-001" in r.message for r in caplog.records
         ), "delivery_id not found in log for org JIT config"
+
+
+class TestGitHubClientEnhancements:
+    """Tests for token caching, dependabot/in-progress snapshot, and webhook redelivery."""
+
+    @patch("app.clients.github_client.requests.post")
+    @patch.object(GitHubClient, "_generate_jwt", return_value="JWT_TOKEN")
+    def test_installation_token_is_cached_until_near_expiry(self, mock_jwt, mock_post, mock_env_vars):
+        from datetime import datetime, timedelta, timezone
+
+        future = (datetime.now(timezone.utc) + timedelta(minutes=50)).isoformat().replace("+00:00", "Z")
+        mock_resp = MagicMock()
+        mock_resp.json.return_value = {"token": "CACHED_TOKEN", "expires_at": future}
+        mock_post.return_value = mock_resp
+
+        client1 = GitHubClient()
+        client2 = GitHubClient()
+        assert client1.get_installation_access_token() == "CACHED_TOKEN"
+        assert client2.get_installation_access_token() == "CACHED_TOKEN"
+        mock_post.assert_called_once()
+
+    @patch("app.clients.github_client.requests.get")
+    @patch.object(GitHubClient, "get_installation_access_token", return_value="TOK")
+    def test_list_runner_jobs_snapshot_counts_in_progress_and_dependabot(self, mock_tok, mock_get, mock_env_vars):
+        repos_resp = MagicMock()
+        repos_resp.json.return_value = {
+            "repositories": [{"full_name": "org/repo", "owner": {"login": "org", "type": "Organization"}}]
+        }
+        queued_runs = MagicMock()
+        queued_runs.json.return_value = {"workflow_runs": [{"id": 10}]}
+        in_prog_runs = MagicMock()
+        in_prog_runs.json.return_value = {"workflow_runs": [{"id": 11}]}
+        jobs_10 = MagicMock()
+        jobs_10.json.return_value = {
+            "jobs": [
+                {"id": 100, "status": "queued", "labels": ["Dependabot"], "created_at": "2020-01-01T00:00:00Z"},
+                {"id": 101, "status": "queued", "labels": ["gcp-mid"], "created_at": "2020-01-01T00:00:00Z"},
+            ]
+        }
+        jobs_11 = MagicMock()
+        jobs_11.json.return_value = {
+            "jobs": [
+                {"id": 102, "status": "in_progress", "labels": ["gcp-mid"], "created_at": "2020-01-01T00:00:00Z"},
+            ]
+        }
+        mock_get.side_effect = [repos_resp, queued_runs, jobs_10, in_prog_runs, jobs_11]
+
+        client = GitHubClient()
+        snapshot = client.list_runner_jobs_snapshot()
+
+        assert [j["template"] for j in snapshot["queued"]] == ["dependabot", "gcp-mid"]
+        assert snapshot["in_progress_counts"] == {"gcp-mid": 1}
+
+    @patch("app.clients.github_client.requests.get")
+    @patch.object(GitHubClient, "get_installation_access_token", return_value="TOK")
+    def test_list_runner_jobs_snapshot_raises_on_rate_limit(self, mock_tok, mock_get, mock_env_vars):
+        import requests as req
+
+        repos_resp = MagicMock()
+        repos_resp.json.return_value = {
+            "repositories": [{"full_name": "org/repo", "owner": {"login": "org", "type": "Organization"}}]
+        }
+        rate_resp = MagicMock()
+        rate_resp.status_code = 429
+        rate_resp.raise_for_status.side_effect = req.HTTPError("429 Too Many Requests", response=rate_resp)
+        mock_get.side_effect = [repos_resp, rate_resp]
+
+        client = GitHubClient()
+        with pytest.raises(req.HTTPError):
+            client.list_runner_jobs_snapshot()
+
+    @patch("app.clients.github_client.requests.post")
+    @patch("app.clients.github_client.requests.get")
+    @patch.object(GitHubClient, "_generate_jwt", return_value="JWT_TOKEN")
+    def test_redeliver_failed_webhooks(self, mock_jwt, mock_get, mock_post, mock_env_vars):
+        from datetime import datetime, timedelta, timezone
+
+        old_failed = (datetime.now(timezone.utc) - timedelta(seconds=60)).isoformat().replace("+00:00", "Z")
+        fresh_failed = (datetime.now(timezone.utc) - timedelta(seconds=5)).isoformat().replace("+00:00", "Z")
+        mock_get.return_value.json.return_value = [
+            {"id": 1, "event": "workflow_job", "status_code": 502, "redelivery": False, "delivered_at": old_failed},
+            {"id": 2, "event": "workflow_job", "status_code": 200, "redelivery": False, "delivered_at": old_failed},
+            {"id": 3, "event": "workflow_job", "status_code": 500, "redelivery": True, "delivered_at": old_failed},
+            {"id": 4, "event": "workflow_job", "status_code": 504, "redelivery": False, "delivered_at": fresh_failed},
+        ]
+
+        attempted = set()
+        since = (datetime.now(timezone.utc) - timedelta(minutes=5)).timestamp()
+        client = GitHubClient()
+        redelivered = client.redeliver_failed_webhooks(since, attempted)
+
+        assert redelivered == [1]
+        assert 1 in attempted
+        mock_post.assert_called_once()
+        assert mock_post.call_args.args[0] == "https://api.github.com/app/hook/deliveries/1/attempts"

@@ -1,33 +1,88 @@
 """
 GitHub Client for authenticating and interacting with the GitHub API.
 """
+from collections import Counter
+from datetime import datetime, timezone
+import logging
 import os
+import threading
 import time
+
 import jwt
 import requests
-import logging
 
 REQUEST_TIMEOUT = 30  # seconds
 DEFAULT_RUNNER_GROUP_ID = 1  # GitHub's built-in "Default" runner group
+TOKEN_REFRESH_MARGIN = 300  # refresh 5 minutes before expiry
+DEFAULT_TOKEN_TTL = 3300  # 55 minutes when expires_at is absent
+MAX_TRACKED_REDELIVERIES = 500
 
 logger = logging.getLogger(__name__)
+
+
+def match_runner_label(labels):
+    """Return the managed runner label (gcp-* or dependabot) from a job's labels."""
+    if not labels:
+        return None
+    for label in labels:
+        if label.startswith("gcp-"):
+            return label
+        if label.lower() == "dependabot":
+            return "dependabot"
+    return None
+
+
+def _parse_iso_timestamp(value):
+    """Parse an ISO-8601 UTC timestamp string into a Unix epoch float."""
+    if not value:
+        return None
+    return datetime.fromisoformat(value.replace("Z", "+00:00")).timestamp()
 
 
 class GitHubClient:
     """Client for authenticated interactions with the GitHub API as a GitHub App."""
 
-    def __init__(self):
-        """Initialize GitHubClient with environment configuration."""
-        self.app_id = os.environ.get('GITHUB_APP_ID')
-        self.installation_id = os.environ.get('GITHUB_INSTALLATION_ID')
-        self.private_key = os.environ.get('GITHUB_PRIVATE_KEY')
-        self.private_key_path = os.environ.get('GITHUB_PRIVATE_KEY_PATH')
-        self.project_id = os.environ.get('GOOGLE_CLOUD_PROJECT')
-        self.runner_group = os.environ.get('GITHUB_RUNNER_GROUP', '').strip()
+    _token_cache = {}
+    _runner_group_cache = {}
+    _cache_lock = threading.Lock()
+
+    def __init__(
+        self,
+        app_id=None,
+        installation_id=None,
+        private_key=None,
+        private_key_path=None,
+        webhook_secret=None,
+        runner_group=None,
+        app_key="default",
+    ):
+        """Initialize GitHubClient with explicit credentials or environment configuration."""
+        self.app_key = app_key
+        self.app_id = app_id if app_id is not None else os.environ.get("GITHUB_APP_ID")
+        self.installation_id = (
+            installation_id if installation_id is not None else os.environ.get("GITHUB_INSTALLATION_ID")
+        )
+        self.private_key = private_key if private_key is not None else os.environ.get("GITHUB_PRIVATE_KEY")
+        self.private_key_path = (
+            private_key_path if private_key_path is not None else os.environ.get("GITHUB_PRIVATE_KEY_PATH")
+        )
+        self.webhook_secret = (
+            webhook_secret if webhook_secret is not None else os.environ.get("GITHUB_WEBHOOK_SECRET")
+        )
+        self.project_id = os.environ.get("GOOGLE_CLOUD_PROJECT")
+        raw_group = runner_group if runner_group is not None else os.environ.get("GITHUB_RUNNER_GROUP", "")
+        self.runner_group = (raw_group or "").strip()
         self._runner_group_ids = {}
 
         if not all([self.app_id, self.installation_id]) or not (self.private_key_path or self.private_key):
             logger.warning("GitHub App configuration missing.")
+
+    @classmethod
+    def clear_caches(cls):
+        """Clear cached installation tokens and runner group IDs (for tests)."""
+        with cls._cache_lock:
+            cls._token_cache.clear()
+            cls._runner_group_cache.clear()
 
     def _get_private_key(self):
         """
@@ -39,12 +94,10 @@ class GitHubClient:
         Raises:
             ValueError: If no private key source is configured.
         """
-        # Retrun environment variable
         if self.private_key:
             return self.private_key
-        # Return file content
         elif self.private_key_path:
-            with open(self.private_key_path, 'r') as f:
+            with open(self.private_key_path, "r") as f:
                 return f.read()
         else:
             raise ValueError("No private key source configured.")
@@ -55,39 +108,58 @@ class GitHubClient:
             private_key = self._get_private_key()
 
             payload = {
-                'iat': int(time.time()),
-                'exp': int(time.time()) + (10 * 60),
-                'iss': self.app_id
+                "iat": int(time.time()),
+                "exp": int(time.time()) + (10 * 60),
+                "iss": str(self.app_id),
             }
 
-            encoded_jwt = jwt.encode(payload, private_key, algorithm='RS256')
+            encoded_jwt = jwt.encode(payload, private_key, algorithm="RS256")
             return encoded_jwt
         except Exception as e:
             logger.error(f"Error generating JWT: {e}")
             raise
 
     def get_installation_access_token(self):
-        """Obtains an installation access token."""
-        # https://docs.github.com/en/apps/creating-github-apps/authenticating-with-a-github-app/generating-an-installation-access-token-for-a-github-app
+        """Obtain a cached installation access token, refreshing before expiry."""
+        cache_key = (str(self.app_id), str(self.installation_id))
+        now = time.time()
+        with self._cache_lock:
+            cached = self._token_cache.get(cache_key)
+            if cached and cached[0] > now + TOKEN_REFRESH_MARGIN:
+                return cached[1]
+
         jwt_token = self._generate_jwt()
         headers = {
-            'Authorization': f'Bearer {jwt_token}',
-            'Accept': 'application/vnd.github+json',
-            'X-GitHub-Api-Version': '2022-11-28'
+            "Authorization": f"Bearer {jwt_token}",
+            "Accept": "application/vnd.github+json",
+            "X-GitHub-Api-Version": "2022-11-28",
         }
-        url = f'https://api.github.com/app/installations/{self.installation_id}/access_tokens'
+        url = f"https://api.github.com/app/installations/{self.installation_id}/access_tokens"
 
         response = requests.post(url, headers=headers, timeout=REQUEST_TIMEOUT)
         response.raise_for_status()
-        # The installation access token will expire after 1 hour.
-        return response.json()['token']
+        data = response.json()
+        token = data["token"]
+        expires_at = _parse_iso_timestamp(data.get("expires_at")) or (now + DEFAULT_TOKEN_TTL)
+
+        with self._cache_lock:
+            self._token_cache[cache_key] = (expires_at, token)
+        return token
 
     def _api_headers(self):
         """Return headers authenticated with an installation access token."""
         return {
-            'Authorization': f'Bearer {self.get_installation_access_token()}',
-            'Accept': 'application/vnd.github+json',
-            'X-GitHub-Api-Version': '2022-11-28'
+            "Authorization": f"Bearer {self.get_installation_access_token()}",
+            "Accept": "application/vnd.github+json",
+            "X-GitHub-Api-Version": "2022-11-28",
+        }
+
+    def _app_jwt_headers(self):
+        """Return headers authenticated with the GitHub App JWT."""
+        return {
+            "Authorization": f"Bearer {self._generate_jwt()}",
+            "Accept": "application/vnd.github+json",
+            "X-GitHub-Api-Version": "2022-11-28",
         }
 
     @staticmethod
@@ -106,23 +178,31 @@ class GitHubClient:
         if not org_name:
             logger.warning("Runner groups only exist for organizations; using the default group.")
             return DEFAULT_RUNNER_GROUP_ID
-        cache_key = (org_name, self.runner_group)
+
+        cache_key = (str(self.app_id), org_name, self.runner_group)
         if cache_key in self._runner_group_ids:
             return self._runner_group_ids[cache_key]
+        with self._cache_lock:
+            if cache_key in self._runner_group_cache:
+                group_id = self._runner_group_cache[cache_key]
+                self._runner_group_ids[cache_key] = group_id
+                return group_id
 
-        # https://docs.github.com/en/rest/actions/self-hosted-runner-groups#list-self-hosted-runner-groups-for-an-organization
         url = f"https://api.github.com/orgs/{org_name}/actions/runner-groups"
         page = 1
         while True:
             response = requests.get(
-                url, headers=headers, params={'per_page': 100, 'page': page}, timeout=REQUEST_TIMEOUT
+                url, headers=headers, params={"per_page": 100, "page": page}, timeout=REQUEST_TIMEOUT
             )
             response.raise_for_status()
-            groups = response.json().get('runner_groups', [])
+            groups = response.json().get("runner_groups", [])
             for group in groups:
-                if group.get('name') == self.runner_group:
-                    self._runner_group_ids[cache_key] = group['id']
-                    return group['id']
+                if group.get("name") == self.runner_group:
+                    group_id = group["id"]
+                    self._runner_group_ids[cache_key] = group_id
+                    with self._cache_lock:
+                        self._runner_group_cache[cache_key] = group_id
+                    return group_id
             if len(groups) < 100:
                 break
             page += 1
@@ -130,14 +210,13 @@ class GitHubClient:
 
     def generate_jit_config(self, runner_name, labels, org_name=None, repo_name=None, delivery_id=None):
         """Create a single-use JIT runner config; returns (encoded_jit_config, runner_id)."""
-        # https://docs.github.com/en/rest/actions/self-hosted-runners#create-configuration-for-a-just-in-time-runner-for-an-organization
         headers = self._api_headers()
         url = f"{self._actions_url(org_name, repo_name)}/runners/generate-jitconfig"
         body = {
-            'name': runner_name,
-            'runner_group_id': self._get_runner_group_id(org_name, headers),
-            'labels': labels,
-            'work_folder': '_work',
+            "name": runner_name,
+            "runner_group_id": self._get_runner_group_id(org_name, headers),
+            "labels": labels,
+            "work_folder": "_work",
         }
         logger.info(
             "Create JIT config for runner %s in %s, delivery_id: %s",
@@ -148,7 +227,7 @@ class GitHubClient:
         response = requests.post(url, headers=headers, json=body, timeout=REQUEST_TIMEOUT)
         response.raise_for_status()
         data = response.json()
-        return data['encoded_jit_config'], data['runner']['id']
+        return data["encoded_jit_config"], data["runner"]["id"]
 
     def list_installation_repositories(self, headers=None):
         """Return the installation's repositories as {'name', 'org'} dicts."""
@@ -157,81 +236,156 @@ class GitHubClient:
         page = 1
         while True:
             response = requests.get(
-                'https://api.github.com/installation/repositories',
+                "https://api.github.com/installation/repositories",
                 headers=headers,
-                params={'per_page': 100, 'page': page},
+                params={"per_page": 100, "page": page},
                 timeout=REQUEST_TIMEOUT,
             )
             response.raise_for_status()
-            repositories = response.json().get('repositories', [])
+            repositories = response.json().get("repositories", [])
             for item in repositories:
-                owner = item.get('owner') or {}
-                repos.append({
-                    'name': item['full_name'],
-                    'org': owner.get('login') if owner.get('type') == 'Organization' else None,
-                })
+                owner = item.get("owner") or {}
+                repos.append(
+                    {
+                        "name": item["full_name"],
+                        "org": owner.get("login") if owner.get("type") == "Organization" else None,
+                    }
+                )
             if len(repositories) < 100:
                 return repos
             page += 1
 
-    def list_queued_gcp_jobs(self):
-        """Return queued workflow jobs carrying a gcp-* label across the installation."""
+    def list_runner_jobs_snapshot(self):
+        """Return queued managed jobs and in-progress template counts across the installation."""
         headers = self._api_headers()
-        jobs = []
+        queued_jobs = []
+        in_progress_counts = Counter()
         seen_runs = set()
         for repo in self.list_installation_repositories(headers=headers):
             try:
-                for run_status in ('queued', 'in_progress'):
+                for run_status in ("queued", "in_progress"):
                     page = 1
                     while True:
                         response = requests.get(
                             f"https://api.github.com/repos/{repo['name']}/actions/runs",
                             headers=headers,
-                            params={'status': run_status, 'per_page': 100, 'page': page},
+                            params={"status": run_status, "per_page": 100, "page": page},
                             timeout=REQUEST_TIMEOUT,
                         )
                         response.raise_for_status()
-                        runs = response.json().get('workflow_runs', [])
+                        runs = response.json().get("workflow_runs", [])
                         for run in runs:
-                            if run['id'] in seen_runs:
+                            if run["id"] in seen_runs:
                                 continue
-                            seen_runs.add(run['id'])
+                            seen_runs.add(run["id"])
                             jobs_page = 1
                             while True:
                                 jobs_response = requests.get(
                                     f"https://api.github.com/repos/{repo['name']}/actions/runs/{run['id']}/jobs",
                                     headers=headers,
-                                    params={'per_page': 100, 'page': jobs_page},
+                                    params={"per_page": 100, "page": jobs_page},
                                     timeout=REQUEST_TIMEOUT,
                                 )
                                 jobs_response.raise_for_status()
-                                run_jobs = jobs_response.json().get('jobs', [])
+                                run_jobs = jobs_response.json().get("jobs", [])
                                 for job in run_jobs:
-                                    labels = job.get('labels', [])
-                                    if job.get('status') == 'queued' and any(
-                                        label.startswith('gcp-') for label in labels
-                                    ):
-                                        jobs.append({
-                                            'repo': repo['name'],
-                                            'org': repo['org'],
-                                            'job_id': job.get('id'),
-                                            'labels': labels,
-                                            'created_at': job.get('created_at'),
-                                        })
+                                    labels = job.get("labels", [])
+                                    template = match_runner_label(labels)
+                                    if not template:
+                                        continue
+                                    status = job.get("status")
+                                    if status == "queued":
+                                        queued_jobs.append(
+                                            {
+                                                "repo": repo["name"],
+                                                "org": repo["org"],
+                                                "job_id": job.get("id"),
+                                                "labels": labels,
+                                                "template": template,
+                                                "created_at": job.get("created_at"),
+                                            }
+                                        )
+                                    elif status == "in_progress":
+                                        in_progress_counts[template] += 1
                                 if len(run_jobs) < 100:
                                     break
                                 jobs_page += 1
                         if len(runs) < 100:
                             break
                         page += 1
+            except requests.HTTPError as e:
+                status_code = e.response.status_code if e.response is not None else None
+                if status_code in (401, 403, 429):
+                    raise
+                logger.warning("Failed to scan %s: %s", repo["name"], e)
             except requests.RequestException as e:
-                logger.warning("Failed to scan %s: %s", repo['name'], e)
-        return jobs
+                logger.warning("Failed to scan %s: %s", repo["name"], e)
+        return {"queued": queued_jobs, "in_progress_counts": in_progress_counts}
+
+    def list_queued_gcp_jobs(self):
+        """Return queued workflow jobs carrying a managed runner label across the installation."""
+        return self.list_runner_jobs_snapshot()["queued"]
+
+    def get_job_status(self, repo_name, job_id):
+        """Return the current status of a specific GitHub Actions job, or None if 404."""
+        response = requests.get(
+            f"https://api.github.com/repos/{repo_name}/actions/jobs/{job_id}",
+            headers=self._api_headers(),
+            timeout=REQUEST_TIMEOUT,
+        )
+        if response.status_code == 404:
+            return None
+        response.raise_for_status()
+        return response.json().get("status")
+
+    def redeliver_failed_webhooks(self, since_timestamp, attempted_ids=None):
+        """Redeliver recent failed workflow_job webhook deliveries using the App JWT."""
+        if attempted_ids is None:
+            attempted_ids = set()
+        headers = self._app_jwt_headers()
+        response = requests.get(
+            "https://api.github.com/app/hook/deliveries",
+            headers=headers,
+            params={"per_page": 30},
+            timeout=REQUEST_TIMEOUT,
+        )
+        response.raise_for_status()
+        now = datetime.now(timezone.utc).timestamp()
+        cutoff = now - 20.0
+        redelivered = []
+        for delivery in response.json():
+            delivery_id = delivery.get("id")
+            if delivery_id is None or delivery_id in attempted_ids:
+                continue
+            if delivery.get("event") != "workflow_job":
+                continue
+            if delivery.get("redelivery"):
+                continue
+            status_code = delivery.get("status_code")
+            if status_code is not None and 200 <= int(status_code) < 300:
+                continue
+            delivered_at = _parse_iso_timestamp(delivery.get("delivered_at"))
+            if delivered_at is None or delivered_at < since_timestamp or delivered_at > cutoff:
+                continue
+
+            retry_resp = requests.post(
+                f"https://api.github.com/app/hook/deliveries/{delivery_id}/attempts",
+                headers=headers,
+                timeout=REQUEST_TIMEOUT,
+            )
+            retry_resp.raise_for_status()
+            attempted_ids.add(delivery_id)
+            if len(attempted_ids) > MAX_TRACKED_REDELIVERIES:
+                attempted_ids.pop()
+            redelivered.append(delivery_id)
+        return redelivered
 
     def delete_runner(self, runner_id, org_name=None, repo_name=None, delivery_id=None):
         """Delete a registered runner by ID."""
-        # https://docs.github.com/en/rest/actions/self-hosted-runners#delete-a-self-hosted-runner-from-an-organization
         url = f"{self._actions_url(org_name, repo_name)}/runners/{runner_id}"
         logger.info("Delete runner %s, delivery_id: %s", runner_id, delivery_id)
         response = requests.delete(url, headers=self._api_headers(), timeout=REQUEST_TIMEOUT)
+        if response.status_code == 404:
+            logger.info("Runner %s already absent in GitHub, delivery_id: %s", runner_id, delivery_id)
+            return
         response.raise_for_status()
