@@ -8,7 +8,7 @@ __pycache__/
 
 # Environment variables
 .env
-.env.local
+.env.*
 
 # GitHub App credentials
 github-private-key.pem
@@ -35,10 +35,12 @@ htmlcov/
 .terraform.tfstate.lock.info
 .terraform/
 *.tfstate
-*.tfstate.backup
+*.tfstate.*
 *.tfvars
 cloudbuild-container.yaml
 gcp/*.sh
 !gcp/build-container.template.sh
 !gcp/build-image.template.sh
+gcp/providers.tf
+gcp/worker/providers.tf
 providers.tf.gcs
