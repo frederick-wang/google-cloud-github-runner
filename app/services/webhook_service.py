@@ -4,6 +4,7 @@ Service for processing webhook events and reconciling queued jobs across worker 
 from collections import Counter, OrderedDict
 from contextlib import nullcontext
 from datetime import datetime, timedelta, timezone
+import inspect
 import logging
 import re
 import threading
@@ -46,6 +47,25 @@ STALE_PENDING_SECONDS = 1800.0
 ANALYTICS_EMIT_TIMEOUT = 1.5
 ANALYTICS_EMIT_BUDGET_SECONDS = 2.0
 _UNSET = object()
+
+
+def _supported_kwargs(callable_obj, kwargs):
+    """Filter kwargs to those accepted by callable_obj (or its Mock side_effect) without swallowing runtime TypeErrors."""
+    target = getattr(callable_obj, "side_effect", None)
+    fn = target if callable(target) else callable_obj
+    try:
+        sig = inspect.signature(fn)
+    except (TypeError, ValueError):
+        return kwargs
+    params = sig.parameters.values()
+    if any(p.kind == inspect.Parameter.VAR_KEYWORD for p in params):
+        return kwargs
+    accepted = {
+        p.name
+        for p in params
+        if p.kind in (inspect.Parameter.POSITIONAL_OR_KEYWORD, inspect.Parameter.KEYWORD_ONLY)
+    }
+    return {k: v for k, v in kwargs.items() if k in accepted}
 
 
 def _should_wait_for_operation(deadline, nonblocking_spawns=False):
@@ -831,6 +851,10 @@ class WebhookService:
             updated_delivery_watermarks = {}
             truncated_delivery_cutoffs = {}
             updated_guid_attempts = {}
+
+            def check_budget_and_lease():
+                return (deadline is None or time.monotonic() < deadline) and ensure_lease()
+
             if (deadline is None or time.monotonic() < deadline) and ensure_lease():
                 for app_key, gh_client in gh_clients.items():
                     app_wm = float(delivery_watermarks.get(app_key, fallback_delivery_ts) or 0.0)
@@ -860,29 +884,46 @@ class WebhookService:
                     before_counts = dict(app_guid_counts)
                     try:
                         app_attempted = _redelivered_ids.setdefault(app_key, OrderedDict())
-                        try:
-                            redelivered = gh_client.redeliver_failed_webhooks(
-                                since, app_attempted, guid_attempts=app_guid_counts
+                        delivery_ctx = (
+                            request_deadline(max(0.1, deadline - time.monotonic()))
+                            if deadline is not None
+                            else nullcontext()
+                        )
+                        with delivery_ctx:
+                            delivery_kwargs = _supported_kwargs(
+                                gh_client.redeliver_failed_webhooks,
+                                {
+                                    "guid_attempts": app_guid_counts,
+                                    "should_continue": check_budget_and_lease,
+                                },
                             )
-                        except TypeError:
-                            redelivered = gh_client.redeliver_failed_webhooks(since, app_attempted)
+                            redelivered = gh_client.redeliver_failed_webhooks(
+                                since, app_attempted, **delivery_kwargs
+                            )
                         if redelivered:
                             logger.info("Reconcile redelivered %d webhook(s) for app %s", len(redelivered), app_key)
                         raw_cutoff = getattr(gh_client, "last_delivery_cutoff", _UNSET)
                         if isinstance(raw_cutoff, (int, float)) and not isinstance(raw_cutoff, bool):
                             updated_delivery_watermarks[app_key] = float(raw_cutoff)
                         elif raw_cutoff is None:
-                            logger.warning(
-                                "Holding webhook delivery watermark for app %s due to truncated delivery scan; "
-                                "forcing full sweep",
-                                app_key,
-                            )
-                            post_cutoff = getattr(gh_client, "last_delivery_post_sweep_cutoff", None)
-                            truncated_delivery_cutoffs[app_key] = (
-                                float(post_cutoff)
-                                if isinstance(post_cutoff, (int, float)) and not isinstance(post_cutoff, bool)
-                                else (now - DELIVERY_CUTOFF_SECONDS)
-                            )
+                            if getattr(gh_client, "last_delivery_aborted", False) is True:
+                                logger.warning(
+                                    "Aborted webhook delivery scan for app %s due to reconcile budget or lease loss; "
+                                    "holding delivery watermark",
+                                    app_key,
+                                )
+                            else:
+                                logger.warning(
+                                    "Holding webhook delivery watermark for app %s due to truncated delivery scan; "
+                                    "forcing full sweep",
+                                    app_key,
+                                )
+                                post_cutoff = getattr(gh_client, "last_delivery_post_sweep_cutoff", None)
+                                truncated_delivery_cutoffs[app_key] = (
+                                    float(post_cutoff)
+                                    if isinstance(post_cutoff, (int, float)) and not isinstance(post_cutoff, bool)
+                                    else (now - DELIVERY_CUTOFF_SECONDS)
+                                )
                         else:
                             updated_delivery_watermarks[app_key] = now - DELIVERY_CUTOFF_SECONDS
                     except Exception as e:
@@ -1278,9 +1319,22 @@ class WebhookService:
             return [], False
         if deadline is not None and time.monotonic() >= deadline:
             return [], False
-        snapshot = self._get_jobs_snapshot(gh_client)
+
+        def check_sweep_continue():
+            return (deadline is None or time.monotonic() < deadline) and (
+                ensure_lease is None or ensure_lease()
+            )
+
+        snapshot_ctx = (
+            request_deadline(max(0.1, deadline - time.monotonic()))
+            if deadline is not None
+            else nullcontext()
+        )
+        with snapshot_ctx:
+            snapshot = self._get_jobs_snapshot(gh_client, should_continue=check_sweep_continue)
         jobs = snapshot["queued"]
         raw_in_progress = snapshot["in_progress_counts"]
+        had_snapshot_error = bool(snapshot.get("had_errors", False))
         in_progress_counts = Counter()
         for tpl_key, count in raw_in_progress.items():
             in_progress_counts[sanitize_label_value(tpl_key)] += count
@@ -1296,7 +1350,7 @@ class WebhookService:
                 norm_template = sanitize_label_value(raw_template)
                 by_template.setdefault(norm_template, []).append((raw_template, job))
         if not by_template:
-            return [], True
+            return [], (not had_snapshot_error)
 
         if ensure_lease is not None and not ensure_lease():
             return [], False
@@ -1444,20 +1498,27 @@ class WebhookService:
                         )
                     had_spawn_error = True
                     logger.error("Reconcile: failed to create runner for %s: %s", job["repo"], e)
-        return created, (not had_spawn_error)
+        return created, (not had_spawn_error and not had_snapshot_error)
 
-    def _get_jobs_snapshot(self, gh_client=None):
-        """Read queued jobs and in-progress counts, compatible with legacy unit test mocks."""
+    def _get_jobs_snapshot(self, gh_client=None, should_continue=None):
+        """Read queued jobs, in-progress counts, and error status (compatible with legacy mocks)."""
         active_gh = gh_client or self.github_client
-        snapshot = active_gh.list_runner_jobs_snapshot()
+        snap_kwargs = (
+            _supported_kwargs(active_gh.list_runner_jobs_snapshot, {"should_continue": should_continue})
+            if should_continue is not None
+            else {}
+        )
+        snapshot = active_gh.list_runner_jobs_snapshot(**snap_kwargs)
         if isinstance(snapshot, dict) and "queued" in snapshot:
             return {
                 "queued": snapshot["queued"],
                 "in_progress_counts": snapshot.get("in_progress_counts") or Counter(),
+                "had_errors": bool(snapshot.get("had_errors", False)),
             }
         return {
             "queued": active_gh.list_queued_gcp_jobs(),
             "in_progress_counts": Counter(),
+            "had_errors": False,
         }
 
     def _normalize_count_map(self, counts):

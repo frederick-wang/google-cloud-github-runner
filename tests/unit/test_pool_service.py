@@ -398,3 +398,56 @@ class TestPoolStore:
         assert ok_g is False and gen_g is None and runner_g == "gcp-runner-p1-peer"
         assert session.request.call_args_list[0].kwargs["params"]["ifGenerationMatch"] == "0"
         assert session.request.call_args_list[0].kwargs["params"]["name"] == "claims/personal-owner-repo-42.json"
+
+    def test_finalize_job_claim_retries_transient_gcs_429_and_succeeds(self):
+        """finalize_job_claim retries transient GCS 429 before giving up so spawned claims persist."""
+        gcs_store = PoolStore(bucket="cfg-bucket", local_path="")
+        session = MagicMock()
+
+        def _resp(code, data):
+            r = MagicMock()
+            r.status_code = code
+            r.json.return_value = data
+            r.text = str(data)
+            return r
+
+        session.request.side_effect = [
+            _resp(429, {"error": {"message": "Rate Limit Exceeded"}}),
+            _resp(200, {"generation": "22"}),
+        ]
+        with patch.object(GCloudClient, "_get_session", return_value=session), patch(
+            "app.services.pool_service.time.sleep"
+        ) as mock_sleep:
+            gcs_store.finalize_job_claim(
+                "personal",
+                "owner/repo",
+                42,
+                "gcp-runner-p1-retryok",
+                expected_generation="21",
+                ttl_seconds=1800.0,
+                now=1_800_000_000.0,
+            )
+
+        assert session.request.call_count == 2
+        mock_sleep.assert_called_once()
+        assert 0.45 <= mock_sleep.call_args.args[0] <= 0.56
+        assert session.request.call_args_list[1].kwargs["params"]["ifGenerationMatch"] == "21"
+
+        # 412 conflict, requests.Timeout, and permanent 403 all stop immediately with zero sleep retries.
+        import requests as req
+
+        for side_effect in (
+            [_resp(412, {"error": {"message": "Precondition Failed"}})],
+            req.ReadTimeout("timed out"),
+            [_resp(403, {"error": {"message": "Forbidden"}})],
+        ):
+            session.request.reset_mock()
+            session.request.side_effect = side_effect
+            with patch.object(GCloudClient, "_get_session", return_value=session), patch(
+                "app.services.pool_service.time.sleep"
+            ) as mock_sleep_stop:
+                gcs_store.finalize_job_claim(
+                    "personal", "owner/repo", 42, "gcp-runner-p1-stop", expected_generation="21", now=1_800_000_000.0
+                )
+            assert session.request.call_count == 1
+            mock_sleep_stop.assert_not_called()
