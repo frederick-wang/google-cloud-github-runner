@@ -393,6 +393,12 @@ class GitHubClient:
             for delivery in page_items:
                 if not isinstance(delivery, dict):
                     continue
+                delivered_at = _parse_iso_timestamp(delivery.get("delivered_at"))
+                if delivered_at is None:
+                    continue
+                if delivered_at < since_timestamp:
+                    reached_older = True
+                    continue
                 if delivery.get("event") != "workflow_job":
                     continue
 
@@ -411,12 +417,6 @@ class GitHubClient:
                         succeeded_guids.add(guid_key)
                     continue
 
-                delivered_at = _parse_iso_timestamp(delivery.get("delivered_at"))
-                if delivered_at is None:
-                    continue
-                if delivered_at < since_timestamp:
-                    reached_older = True
-                    continue
                 if delivered_at > cutoff:
                     continue
 

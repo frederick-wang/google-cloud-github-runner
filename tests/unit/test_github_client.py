@@ -574,3 +574,57 @@ class TestGitHubClientEnhancements:
         with pytest.raises(req.HTTPError):
             client.redeliver_failed_webhooks(now_ts - 300.0, now=now_ts)
         assert client.last_delivery_cutoff is None
+
+    @patch("app.clients.github_client.requests.post")
+    @patch("app.clients.github_client.requests.get")
+    @patch.object(GitHubClient, "_generate_jwt", return_value="JWT_TOKEN")
+    def test_redeliver_stops_pagination_on_2xx_and_non_workflow_job_older_than_since(
+        self, mock_jwt, mock_get, mock_post, mock_env_vars, caplog
+    ):
+        """Page 1 stops pagination immediately when older 2xx or non-workflow_job deliveries pass since."""
+        from datetime import datetime, timedelta, timezone
+        import logging
+
+        now_dt = datetime(2026, 12, 20, 12, 0, 0, tzinfo=timezone.utc)
+        now_ts = now_dt.timestamp()
+        t_40s = (now_dt - timedelta(seconds=40)).isoformat().replace("+00:00", "Z")
+        t_400s = (now_dt - timedelta(seconds=400)).isoformat().replace("+00:00", "Z")
+
+        page1 = MagicMock()
+        page1.links = {"next": {"url": "https://api.github.com/app/hook/deliveries?cursor=page2&per_page=100"}}
+        page1.json.return_value = [
+            {
+                "id": 101,
+                "guid": "g-ok-recent",
+                "event": "workflow_job",
+                "status_code": 200,
+                "redelivery": False,
+                "delivered_at": t_40s,
+            },
+            {
+                "id": 102,
+                "guid": "g-ok-old",
+                "event": "workflow_job",
+                "status_code": 200,
+                "redelivery": False,
+                "delivered_at": t_400s,
+            },
+            {
+                "id": 103,
+                "guid": "g-push-old",
+                "event": "push",
+                "status_code": 200,
+                "redelivery": False,
+                "delivered_at": t_400s,
+            },
+        ]
+        mock_get.return_value = page1
+
+        client = GitHubClient()
+        with caplog.at_level(logging.WARNING, logger="app.clients.github_client"):
+            redelivered = client.redeliver_failed_webhooks(now_ts - 300.0, now=now_ts)
+
+        assert redelivered == []
+        assert mock_get.call_count == 1
+        mock_post.assert_not_called()
+        assert not any("MAX_DELIVERY_PAGES" in r.message for r in caplog.records)
