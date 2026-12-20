@@ -329,3 +329,50 @@ class TestGCloudClientDeliveryIdLogging:
                 client.delete_runner_instance("runner-12345", delivery_id="gce-delerr-delivery-001")
 
         assert any("gce-delerr-delivery-001" in r.message for r in caplog.records)
+
+
+class TestComputeRetryAndRequestId:
+    def test_get_session_mounts_retry_only_on_compute_host(self):
+        """Compute retry adapter mounts strictly on compute.googleapis.com without affecting GCS/Firestore."""
+        fake_creds = MagicMock()
+        with patch("app.clients.gcloud_client.google.auth.default", return_value=(fake_creds, "p1")):
+            session = GCloudClient._get_session()
+
+        compute_adapter = session.get_adapter("https://compute.googleapis.com/compute/v1/projects/p1")
+        gcs_adapter = session.get_adapter("https://storage.googleapis.com/storage/v1/b/bucket")
+        fs_adapter = session.get_adapter("https://firestore.googleapis.com/v1/projects/p1")
+
+        retry = compute_adapter.max_retries
+        assert retry.total == 2
+        assert retry.connect == 0
+        assert retry.read == 0
+        assert retry.status == 2
+        assert retry.status_forcelist == (502, 503, 504)
+        assert retry.allowed_methods == frozenset({"GET", "DELETE"})
+        assert retry.raise_on_status is False
+        assert retry.respect_retry_after_header is False
+        assert compute_adapter is not gcs_adapter
+        assert compute_adapter is not fs_adapter
+
+    def test_create_runner_auto_generates_uuid_request_id_and_caps_timeout(self, mock_env_vars, mock_session):
+        """requestId defaults to a valid UUIDv4 and active webhook deadline caps HTTP timeout."""
+        import uuid
+        from app.utils.deadline import capped_timeout, request_deadline
+
+        assert capped_timeout(30) == 30
+        with request_deadline(0.1):
+            assert capped_timeout(30) == 0.5
+        with request_deadline(-0.01):
+            with pytest.raises(TimeoutError, match="deadline exceeded"):
+                capped_timeout(30)
+
+        mock_session.request.return_value = _mock_response(200, {"name": "op-auto-uuid", "status": "RUNNING"})
+        template = TemplateRef(name="gcp-mid-20260101000000", self_link="https://example/tpl")
+        client = GCloudClient()
+
+        with request_deadline(2.5):
+            client.create_runner_instance("jit", template, "gcp-runner-1")
+
+        _, kwargs = mock_session.request.call_args
+        assert uuid.UUID(kwargs["params"]["requestId"]).version == 4
+        assert 0.5 <= kwargs["timeout"] <= 2.5

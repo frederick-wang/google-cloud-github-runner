@@ -289,10 +289,10 @@ class TestWebhookService:
             }
         }
 
-        # Should not raise exception, just log error and return runner_name
-        result = service.handle_workflow_job(payload, delivery_id="delivery-delerr-001")
+        # Delete failures propagate so GitHub marks the webhook failed and redelivery can recover.
+        with pytest.raises(Exception, match="Delete Error"):
+            service.handle_workflow_job(payload, delivery_id="delivery-delerr-001")
 
-        assert result == {"action": "deleted", "runner_name": "gcp-runner-12345"}
         mock_gc_client.delete_runner_instance.assert_called_once_with(
             'gcp-runner-12345', delivery_id="delivery-delerr-001"
         )
@@ -1171,9 +1171,9 @@ class TestMultiPoolWebhookLifecycle:
             "repository": {"full_name": "example-org/example-repo"},
         }
 
-        res = service.handle_workflow_job(payload, delivery_id="deliv-zone-error")
+        with pytest.raises(RuntimeError, match="GCE 503"):
+            service.handle_workflow_job(payload, delivery_id="deliv-zone-error")
 
-        assert res == {"action": "deleted", "runner_name": "gcp-runner-p2-1122334455667788"}
         assert emitted == []
 
     @patch("app.services.webhook_service.GCloudClient")
@@ -1228,3 +1228,220 @@ class TestMultiPoolWebhookLifecycle:
         assert emitted[0]["job_url"] == ""
         assert emitted[0]["job_started_at"] == "2026-12-19T11:50:00Z"
         assert emitted[0]["job_completed_at"] == "2026-12-19T11:54:00Z"
+
+
+class TestPendingMergeDedupeAndFailures:
+    """Regression tests for #22: incremental pending merge, 5xx errors, dedupe, and requestId."""
+
+    @patch("app.services.webhook_service.GCloudClient")
+    @patch("app.services.webhook_service.GitHubClient")
+    def test_process_pending_state_preserves_concurrent_webhook_appends(
+        self, mock_gh_class, mock_gc_class, tmp_path
+    ):
+        from app.services.pool_service import PoolStore
+        import time
+
+        store = PoolStore(local_path=str(tmp_path))
+        store.save_config(
+            {
+                "pools": [
+                    {
+                        "key": "p1",
+                        "project_id": "example-p1",
+                        "zones": ["us-central1-a"],
+                        "weight": 100,
+                        "enabled": True,
+                    }
+                ]
+            }
+        )
+        now = time.time()
+        store.mutate_pending(
+            lambda d: d["inflight_ops"].append(
+                {
+                    "op_name": "op-1",
+                    "pool_key": "p1",
+                    "project_id": "example-p1",
+                    "zone": "us-central1-a",
+                    "instance_name": "gcp-runner-p1-1111111111111111",
+                    "runner_id": 11,
+                    "template_name": "gcp-mid",
+                    "repo": "owner/repo",
+                    "org": None,
+                    "app_key": "default",
+                    "job_id": 101,
+                    "created_at": now,
+                }
+            )
+        )
+
+        def _inspect_and_simulate_concurrent_webhook(op_name, project_id=None, zone=None):
+            # While reconcile inspects op-1, a concurrent webhook appends op-2 and retry-555.
+            store.mutate_pending(
+                lambda d: (
+                    d["inflight_ops"].append(
+                        {
+                            "op_name": "op-2",
+                            "pool_key": "p1",
+                            "project_id": "example-p1",
+                            "zone": "us-central1-a",
+                            "instance_name": "gcp-runner-p1-2222222222222222",
+                            "runner_id": 22,
+                            "template_name": "gcp-mid",
+                            "repo": "owner/repo",
+                            "org": None,
+                            "app_key": "default",
+                            "job_id": 202,
+                            "created_at": now,
+                        }
+                    ),
+                    d["queued_retries"].append(
+                        {
+                            "template_name": "gcp-std",
+                            "repo": "owner/repo",
+                            "org": None,
+                            "app_key": "default",
+                            "job_id": 555,
+                            "created_at": now,
+                        }
+                    ),
+                )
+            )
+            return {"name": op_name, "status": "DONE", "error": None, "errors": []}
+
+        mock_gc_class.return_value.get_zone_operation.side_effect = _inspect_and_simulate_concurrent_webhook
+        service = WebhookService(pool_store=store)
+        service._process_pending_state({"default": mock_gh_class.return_value}, mock_gh_class.return_value, now)
+
+        pending_after, _ = store.load_pending()
+        assert [op["op_name"] for op in pending_after["inflight_ops"]] == ["op-2"]
+        assert [r["job_id"] for r in pending_after["queued_retries"]] == [555]
+
+    @patch("app.services.webhook_service.GCloudClient")
+    @patch("app.services.webhook_service.GitHubClient")
+    def test_queued_retry_persistence_failure_propagates(self, _mock_gh_class, _mock_gc_class, tmp_path):
+        from app.services.pool_service import PoolStore
+
+        store = PoolStore(local_path=str(tmp_path))
+        store.save_config(
+            {
+                "pools": [
+                    {
+                        "key": "p1",
+                        "project_id": "example-p1",
+                        "zones": ["us-central1-a"],
+                        "weight": 100,
+                        "enabled": False,
+                    }
+                ]
+            }
+        )
+        store.mutate_pending = Mock(side_effect=RuntimeError("GCS write failed (503)"))
+        service = WebhookService(pool_store=store)
+        payload = {
+            "action": "queued",
+            "workflow_job": {"id": 9001, "labels": ["gcp-mid"]},
+            "repository": {"full_name": "owner/repo"},
+        }
+        with pytest.raises(RuntimeError, match="GCS write failed"):
+            service.handle_workflow_job(payload, delivery_id="deliv-gcs-err")
+
+    @patch("app.services.webhook_service.GCloudClient")
+    @patch("app.services.webhook_service.GitHubClient")
+    def test_duplicate_queued_webhook_dedupes_in_memory_and_inflight(
+        self, mock_gh_class, mock_gc_class, tmp_path
+    ):
+        from app.services.pool_service import PoolStore
+        from app.services.webhook_service import clear_webhook_caches
+        import uuid
+
+        store = PoolStore(local_path=str(tmp_path))
+        store.save_config(
+            {
+                "pools": [
+                    {
+                        "key": "p1",
+                        "project_id": "example-p1",
+                        "zones": ["us-central1-a"],
+                        "weight": 100,
+                        "enabled": True,
+                    }
+                ]
+            }
+        )
+        mock_gh_class.return_value.generate_jit_config.return_value = ("jit-1", 42)
+        tpl = Mock(name="gcp-mid-20260101000000", self_link="https://tpl")
+        tpl.name = "gcp-mid-20260101000000"
+        mock_gc = mock_gc_class.return_value
+        mock_gc.find_template.return_value = tpl
+        mock_gc.new_instance_name.return_value = "gcp-runner-p1-aaaa1111bbbb2222"
+        mock_gc.create_runner_instance.return_value = "gcp-runner-p1-aaaa1111bbbb2222"
+        mock_gc.last_operation_name = "op-dedupe-1"
+
+        payload = {
+            "action": "queued",
+            "workflow_job": {"id": 777, "labels": ["gcp-mid"]},
+            "repository": {"full_name": "owner/repo"},
+        }
+
+        service = WebhookService(pool_store=store)
+        first = service.handle_workflow_job(payload, delivery_id="d1")
+        second = service.handle_workflow_job(payload, delivery_id="d1-retry")
+
+        assert first == {"action": "created", "runner_name": "gcp-runner-p1-aaaa1111bbbb2222"}
+        assert second == {"action": "deduped", "runner_name": "gcp-runner-p1-aaaa1111bbbb2222"}
+        assert mock_gc.create_runner_instance.call_count == 1
+        req_id = mock_gc.create_runner_instance.call_args.kwargs["request_id"]
+        assert uuid.UUID(req_id).version == 4
+
+        # Even after a cold start (in-memory claims cleared), pending inflight op prevents duplicate spawn.
+        clear_webhook_caches()
+        third = service.handle_workflow_job(payload, delivery_id="d1-after-restart")
+        assert third == {"action": "deduped", "runner_name": "gcp-runner-p1-aaaa1111bbbb2222"}
+        assert mock_gc.create_runner_instance.call_count == 1
+
+    @patch("app.services.webhook_service.GCloudClient")
+    @patch("app.services.webhook_service.GitHubClient")
+    def test_timeout_during_jit_queues_retry_and_reconcile_without_job_id_does_not_duplicate(
+        self, mock_gh_class, mock_gc_class, tmp_path
+    ):
+        from app.services.pool_service import PoolStore
+        import time
+
+        store = PoolStore(local_path=str(tmp_path))
+        store.save_config(
+            {
+                "pools": [
+                    {
+                        "key": "p1",
+                        "project_id": "example-p1",
+                        "zones": ["us-central1-a"],
+                        "weight": 100,
+                        "enabled": True,
+                    }
+                ]
+            }
+        )
+        tpl = Mock(name="gcp-mid-20260101000000", self_link="https://tpl")
+        tpl.name = "gcp-mid-20260101000000"
+        mock_gc_class.return_value.find_template.return_value = tpl
+        mock_gc_class.return_value.new_instance_name.return_value = "gcp-runner-p1-1111222233334444"
+        mock_gh_class.return_value.generate_jit_config.side_effect = TimeoutError("Webhook deadline exceeded")
+
+        service = WebhookService(pool_store=store)
+        res = service.handle_workflow_job(
+            {
+                "action": "queued",
+                "workflow_job": {"labels": ["gcp-mid"]},
+                "repository": {"full_name": "owner/repo"},
+            },
+            delivery_id="d-timeout-jit",
+        )
+        assert res == {"action": "queued", "runner_name": None}
+        pending_doc, _ = store.load_pending()
+        assert len(pending_doc["queued_retries"]) == 1
+
+        # Reconcile tick when spawn still fails must not double-append job_id=None retry entries.
+        service._process_pending_state({"default": mock_gh_class.return_value}, mock_gh_class.return_value, time.time())
+        pending_after, _ = store.load_pending()
+        assert len(pending_after["queued_retries"]) == 1

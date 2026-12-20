@@ -13,6 +13,7 @@ import time
 from urllib.parse import quote
 
 from app.clients.gcloud_client import GCloudClient, region_from_zone
+from app.utils.deadline import capped_timeout
 
 logger = logging.getLogger(__name__)
 
@@ -211,6 +212,8 @@ class PoolStore:
 
     _config_cache = {}
     _cache_lock = threading.Lock()
+    _write_metrics = {"conflicts_412": 0, "rate_limits_429": 0, "write_failures": 0}
+    _metrics_lock = threading.Lock()
 
     def __init__(self, bucket=None, local_path=None):
         self.bucket = (
@@ -228,8 +231,17 @@ class PoolStore:
     def clear_caches(cls):
         with cls._cache_lock:
             cls._config_cache.clear()
+        with cls._metrics_lock:
+            for k in cls._write_metrics:
+                cls._write_metrics[k] = 0
         with _cooldown_lock:
             _cooldowns.clear()
+
+    @classmethod
+    def _inc_metric(cls, key):
+        with cls._metrics_lock:
+            cls._write_metrics[key] = cls._write_metrics.get(key, 0) + 1
+            return cls._write_metrics[key]
 
     def _cache_key(self):
         return (self.bucket, self.local_path)
@@ -267,16 +279,23 @@ class PoolStore:
         session = GCloudClient._get_session()
         encoded = quote(object_name, safe="")
         meta_url = f"{GCS_API_BASE}/b/{self.bucket}/o/{encoded}"
-        meta_resp = session.request("GET", meta_url, timeout=GCS_TIMEOUT)
+        meta_resp = session.request("GET", meta_url, timeout=capped_timeout(GCS_TIMEOUT))
         if meta_resp.status_code == 404:
             return None, "0"
         if meta_resp.status_code >= 400:
             raise RuntimeError(f"GCS metadata read failed ({meta_resp.status_code}): {meta_resp.text[:200]}")
         generation = str(meta_resp.json().get("generation", "0"))
 
-        media_resp = session.request("GET", meta_url, params={"alt": "media"}, timeout=GCS_TIMEOUT)
+        media_resp = session.request(
+            "GET",
+            meta_url,
+            params={"alt": "media", "generation": generation},
+            timeout=capped_timeout(GCS_TIMEOUT),
+        )
         if media_resp.status_code == 404:
-            return None, "0"
+            raise PoolStoreConflictError(
+                f"Object {object_name} generation {generation} disappeared during read"
+            )
         if media_resp.status_code >= 400:
             raise RuntimeError(f"GCS media read failed ({media_resp.status_code}): {media_resp.text[:200]}")
         return media_resp.json(), generation
@@ -294,11 +313,22 @@ class PoolStore:
             params=params,
             data=raw,
             headers={"Content-Type": "application/json"},
-            timeout=GCS_TIMEOUT,
+            timeout=capped_timeout(GCS_TIMEOUT),
         )
         if resp.status_code == 412:
             raise PoolStoreConflictError(f"Concurrent modification detected on {object_name}")
+        if resp.status_code == 429:
+            count = self._inc_metric("rate_limits_429")
+            logger.warning("GCS write rate-limited (429) on %s (total_429=%d)", object_name, count)
+            raise RuntimeError(f"GCS write rate-limited (429): {resp.text[:200]}")
         if resp.status_code >= 400:
+            count = self._inc_metric("write_failures")
+            logger.error(
+                "GCS write failed (%d) on %s (total_write_failures=%d)",
+                resp.status_code,
+                object_name,
+                count,
+            )
             raise RuntimeError(f"GCS write failed ({resp.status_code}): {resp.text[:200]}")
         return str(resp.json().get("generation", "0"))
 
@@ -447,18 +477,35 @@ class PoolStore:
         _, pending_file = self._local_files()
         return self._local_write_json(pending_file, doc, expected_generation=expected_generation)
 
-    def mutate_pending(self, mutator_fn, max_attempts=3):
-        """Read-modify-write pending.json with optimistic concurrency retries."""
+    def mutate_pending(self, mutator_fn, max_attempts=6):
+        """Read-modify-write pending.json with jittered optimistic concurrency retries."""
         if not self.is_persistent:
             return None
+        conflicts = 0
         for attempt in range(max_attempts):
-            doc, gen = self.load_pending()
-            result = mutator_fn(doc)
             try:
+                doc, gen = self.load_pending()
+                result = mutator_fn(doc)
                 self.save_pending(doc, expected_generation=gen)
+                if conflicts:
+                    logger.info("GCS pending.json write succeeded after %d 412 conflict(s)", conflicts)
                 return result
             except PoolStoreConflictError:
+                conflicts += 1
+                total_412 = self._inc_metric("conflicts_412")
+                logger.warning(
+                    "GCS pending.json 412 conflict (attempt %d/%d, total_412=%d)",
+                    attempt + 1,
+                    max_attempts,
+                    total_412,
+                )
                 if attempt == max_attempts - 1:
+                    total_fail = self._inc_metric("write_failures")
+                    logger.error(
+                        "GCS pending.json write failed after %d 412 conflict(s) (total_write_failures=%d)",
+                        conflicts,
+                        total_fail,
+                    )
                     raise
-                time.sleep(0.05 * (attempt + 1))
+                time.sleep(random.uniform(0.03, 0.08) * (attempt + 1))
         return None

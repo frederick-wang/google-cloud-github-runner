@@ -384,3 +384,21 @@ class TestWebhookDeliveryIdLogging:
             'delivery_id: None' in record.message
             for record in caplog.records
         ), "delivery_id: None was not found in log output when header is missing"
+
+    @patch('app.routes.webhook.verify_github_signature', return_value=True)
+    @patch('app.routes.webhook.WebhookService')
+    def test_completed_delete_failure_returns_500(self, mock_webhook_service, _mock_verify, client):
+        """When completed cleanup fails on GCE, /webhook returns HTTP 500 so delivery can retry."""
+        mock_webhook_service.return_value.handle_workflow_job.side_effect = RuntimeError("GCE 503")
+        payload = {
+            'action': 'completed',
+            'workflow_job': {'runner_name': 'gcp-runner-p1-1122334455667788'},
+            'repository': {'full_name': 'owner/repo'},
+        }
+        response = client.post(
+            '/webhook',
+            data=json.dumps(payload),
+            content_type='application/json',
+            headers={'X-GitHub-Event': 'workflow_job', 'X-GitHub-Delivery': 'deliv-500'},
+        )
+        assert response.status_code == 500

@@ -11,6 +11,7 @@ import time
 import jwt
 import requests
 
+from app.utils.deadline import capped_timeout
 from app.utils.security import sanitize_github_job_url
 
 REQUEST_TIMEOUT = 30  # seconds
@@ -138,7 +139,7 @@ class GitHubClient:
         }
         url = f"https://api.github.com/app/installations/{self.installation_id}/access_tokens"
 
-        response = requests.post(url, headers=headers, timeout=REQUEST_TIMEOUT)
+        response = requests.post(url, headers=headers, timeout=capped_timeout(REQUEST_TIMEOUT))
         response.raise_for_status()
         data = response.json()
         token = data["token"]
@@ -194,7 +195,10 @@ class GitHubClient:
         page = 1
         while True:
             response = requests.get(
-                url, headers=headers, params={"per_page": 100, "page": page}, timeout=REQUEST_TIMEOUT
+                url,
+                headers=headers,
+                params={"per_page": 100, "page": page},
+                timeout=capped_timeout(REQUEST_TIMEOUT),
             )
             response.raise_for_status()
             groups = response.json().get("runner_groups", [])
@@ -226,7 +230,9 @@ class GitHubClient:
             org_name or repo_name,
             delivery_id,
         )
-        response = requests.post(url, headers=headers, json=body, timeout=REQUEST_TIMEOUT)
+        response = requests.post(
+            url, headers=headers, json=body, timeout=capped_timeout(REQUEST_TIMEOUT)
+        )
         response.raise_for_status()
         data = response.json()
         return data["encoded_jit_config"], data["runner"]["id"]
@@ -388,7 +394,7 @@ class GitHubClient:
         """Delete a registered runner by ID."""
         url = f"{self._actions_url(org_name, repo_name)}/runners/{runner_id}"
         logger.info("Delete runner %s, delivery_id: %s", runner_id, delivery_id)
-        response = requests.delete(url, headers=self._api_headers(), timeout=REQUEST_TIMEOUT)
+        response = requests.delete(url, headers=self._api_headers(), timeout=capped_timeout(REQUEST_TIMEOUT))
         if response.status_code == 404:
             logger.info("Runner %s already absent in GitHub, delivery_id: %s", runner_id, delivery_id)
             return

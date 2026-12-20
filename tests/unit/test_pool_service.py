@@ -172,3 +172,44 @@ class TestPoolStore:
         with patch.object(GCloudClient, "_get_session", return_value=session):
             with pytest.raises(PoolStoreConflictError):
                 store.mutate_pending(lambda d: None, max_attempts=1)
+
+    def test_gcs_read_pins_generation_and_logs_429_rate_limit(self, caplog):
+        """Media GET pins the metadata generation and 429 writes log a rate-limit warning."""
+        import logging
+
+        store = PoolStore(bucket="cfg-bucket", local_path="")
+        session = MagicMock()
+
+        def _resp(code, data):
+            r = MagicMock()
+            r.status_code = code
+            r.json.return_value = data
+            r.text = str(data)
+            return r
+
+        session.request.side_effect = [
+            _resp(200, {"generation": "42"}),
+            _resp(200, {"inflight_ops": [], "queued_retries": []}),
+            _resp(429, {"error": {"message": "Too Many Requests"}}),
+        ]
+        with patch.object(GCloudClient, "_get_session", return_value=session):
+            doc, gen = store.load_pending()
+            assert gen == "42"
+            assert doc["inflight_ops"] == []
+            media_call = session.request.call_args_list[1]
+            assert media_call.kwargs["params"] == {"alt": "media", "generation": "42"}
+
+            with caplog.at_level(logging.WARNING, logger="app.services.pool_service"):
+                with pytest.raises(RuntimeError, match="429"):
+                    store.save_pending(doc, expected_generation="42")
+
+        assert any("rate-limited (429)" in r.message for r in caplog.records)
+
+        # Pinned-generation media 404 raises PoolStoreConflictError rather than returning empty doc.
+        session.request.side_effect = [
+            _resp(200, {"generation": "99"}),
+            _resp(404, {}),
+        ]
+        with patch.object(GCloudClient, "_get_session", return_value=session):
+            with pytest.raises(PoolStoreConflictError):
+                store.load_pending()
