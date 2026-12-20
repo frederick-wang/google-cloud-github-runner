@@ -806,3 +806,11 @@ class TestGitHubClientEnhancements:
         snap = client.list_runner_jobs_snapshot()
         assert snap["queued"] == []
         assert snap["had_errors"] is True
+
+        # should_continue returning False aborts list_runner_jobs_snapshot and marks had_errors=True.
+        mock_get.reset_mock()
+        mock_get.side_effect = None
+        snap_aborted = client.list_runner_jobs_snapshot(should_continue=lambda: False)
+        assert snap_aborted["queued"] == []
+        assert snap_aborted["had_errors"] is True
+        mock_get.assert_not_called()

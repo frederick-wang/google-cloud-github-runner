@@ -2736,6 +2736,7 @@ class TestRedeliveryWatermarksAndBlindGap:
         mock_build_gh.return_value = real_gh
 
         store.renew_reconcile_lease = Mock(wraps=store.renew_reconcile_lease)
+        store.release_reconcile_lease = Mock(wraps=store.release_reconcile_lease)
         service = WebhookService(pool_store=store)
 
         with patch("app.services.webhook_service.time.time", return_value=t1), patch(
@@ -2747,10 +2748,12 @@ class TestRedeliveryWatermarksAndBlindGap:
             mock_dt.fromisoformat = datetime.fromisoformat
             service.reconcile_queued_jobs(force_sweep=False, max_duration_seconds=150.0)
 
-        # Must have renewed lease at least twice during slow pagination and aborted before running all 10 pages!
+        # Must have renewed lease at least twice during slow pagination, aborted before all 10 pages,
+        # and released the reconcile lease cleanly on exit.
         assert store.renew_reconcile_lease.call_count >= 2
         assert mock_req_get.call_count < 10
         assert real_gh.last_delivery_aborted is True
+        store.release_reconcile_lease.assert_called_once()
         # Aborted scan holds watermark and does NOT trigger a false sweep.
         real_gh.list_runner_jobs_snapshot.assert_not_called()
         pending_after, _ = store.load_pending()
@@ -2806,6 +2809,7 @@ class TestRedeliveryWatermarksAndBlindGap:
         with patch("app.services.webhook_service.time.time", return_value=t1):
             service.reconcile_queued_jobs()
 
+        gh.list_runner_jobs_snapshot.assert_called_once()
         pending_after, _ = store.load_pending()
         assert pending_after["delivery_watermarks"]["app1"] == old_wm
         assert pending_after["last_full_sweep_by_app"]["app1"] == t1 - 60.0

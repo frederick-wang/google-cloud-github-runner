@@ -430,4 +430,24 @@ class TestPoolStore:
 
         assert session.request.call_count == 2
         mock_sleep.assert_called_once()
+        assert 0.45 <= mock_sleep.call_args.args[0] <= 0.56
         assert session.request.call_args_list[1].kwargs["params"]["ifGenerationMatch"] == "21"
+
+        # 412 conflict, requests.Timeout, and permanent 403 all stop immediately with zero sleep retries.
+        import requests as req
+
+        for side_effect in (
+            [_resp(412, {"error": {"message": "Precondition Failed"}})],
+            req.ReadTimeout("timed out"),
+            [_resp(403, {"error": {"message": "Forbidden"}})],
+        ):
+            session.request.reset_mock()
+            session.request.side_effect = side_effect
+            with patch.object(GCloudClient, "_get_session", return_value=session), patch(
+                "app.services.pool_service.time.sleep"
+            ) as mock_sleep_stop:
+                gcs_store.finalize_job_claim(
+                    "personal", "owner/repo", 42, "gcp-runner-p1-stop", expected_generation="21", now=1_800_000_000.0
+                )
+            assert session.request.call_count == 1
+            mock_sleep_stop.assert_not_called()

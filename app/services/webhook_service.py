@@ -4,6 +4,7 @@ Service for processing webhook events and reconciling queued jobs across worker 
 from collections import Counter, OrderedDict
 from contextlib import nullcontext
 from datetime import datetime, timedelta, timezone
+import inspect
 import logging
 import re
 import threading
@@ -46,6 +47,25 @@ STALE_PENDING_SECONDS = 1800.0
 ANALYTICS_EMIT_TIMEOUT = 1.5
 ANALYTICS_EMIT_BUDGET_SECONDS = 2.0
 _UNSET = object()
+
+
+def _supported_kwargs(callable_obj, kwargs):
+    """Filter kwargs to those accepted by callable_obj (or its Mock side_effect) without swallowing runtime TypeErrors."""
+    target = getattr(callable_obj, "side_effect", None)
+    fn = target if callable(target) else callable_obj
+    try:
+        sig = inspect.signature(fn)
+    except (TypeError, ValueError):
+        return kwargs
+    params = sig.parameters.values()
+    if any(p.kind == inspect.Parameter.VAR_KEYWORD for p in params):
+        return kwargs
+    accepted = {
+        p.name
+        for p in params
+        if p.kind in (inspect.Parameter.POSITIONAL_OR_KEYWORD, inspect.Parameter.KEYWORD_ONLY)
+    }
+    return {k: v for k, v in kwargs.items() if k in accepted}
 
 
 def _should_wait_for_operation(deadline, nonblocking_spawns=False):
@@ -833,7 +853,7 @@ class WebhookService:
             updated_guid_attempts = {}
 
             def check_budget_and_lease():
-                return ensure_lease() and (deadline is None or time.monotonic() < deadline)
+                return (deadline is None or time.monotonic() < deadline) and ensure_lease()
 
             if (deadline is None or time.monotonic() < deadline) and ensure_lease():
                 for app_key, gh_client in gh_clients.items():
@@ -870,20 +890,16 @@ class WebhookService:
                             else nullcontext()
                         )
                         with delivery_ctx:
-                            try:
-                                redelivered = gh_client.redeliver_failed_webhooks(
-                                    since,
-                                    app_attempted,
-                                    guid_attempts=app_guid_counts,
-                                    should_continue=check_budget_and_lease,
-                                )
-                            except TypeError:
-                                try:
-                                    redelivered = gh_client.redeliver_failed_webhooks(
-                                        since, app_attempted, guid_attempts=app_guid_counts
-                                    )
-                                except TypeError:
-                                    redelivered = gh_client.redeliver_failed_webhooks(since, app_attempted)
+                            delivery_kwargs = _supported_kwargs(
+                                gh_client.redeliver_failed_webhooks,
+                                {
+                                    "guid_attempts": app_guid_counts,
+                                    "should_continue": check_budget_and_lease,
+                                },
+                            )
+                            redelivered = gh_client.redeliver_failed_webhooks(
+                                since, app_attempted, **delivery_kwargs
+                            )
                         if redelivered:
                             logger.info("Reconcile redelivered %d webhook(s) for app %s", len(redelivered), app_key)
                         raw_cutoff = getattr(gh_client, "last_delivery_cutoff", _UNSET)
@@ -1305,7 +1321,9 @@ class WebhookService:
             return [], False
 
         def check_sweep_continue():
-            return (ensure_lease is None or ensure_lease()) and (deadline is None or time.monotonic() < deadline)
+            return (deadline is None or time.monotonic() < deadline) and (
+                ensure_lease is None or ensure_lease()
+            )
 
         snapshot_ctx = (
             request_deadline(max(0.1, deadline - time.monotonic()))
@@ -1485,13 +1503,12 @@ class WebhookService:
     def _get_jobs_snapshot(self, gh_client=None, should_continue=None):
         """Read queued jobs, in-progress counts, and error status (compatible with legacy mocks)."""
         active_gh = gh_client or self.github_client
-        if should_continue is not None:
-            try:
-                snapshot = active_gh.list_runner_jobs_snapshot(should_continue=should_continue)
-            except TypeError:
-                snapshot = active_gh.list_runner_jobs_snapshot()
-        else:
-            snapshot = active_gh.list_runner_jobs_snapshot()
+        snap_kwargs = (
+            _supported_kwargs(active_gh.list_runner_jobs_snapshot, {"should_continue": should_continue})
+            if should_continue is not None
+            else {}
+        )
+        snapshot = active_gh.list_runner_jobs_snapshot(**snap_kwargs)
         if isinstance(snapshot, dict) and "queued" in snapshot:
             return {
                 "queued": snapshot["queued"],

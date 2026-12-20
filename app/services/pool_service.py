@@ -12,6 +12,8 @@ import threading
 import time
 from urllib.parse import quote
 
+import requests
+
 from app.clients.gcloud_client import GCloudClient, region_from_zone, sanitize_label_value
 from app.utils.deadline import capped_timeout
 
@@ -35,6 +37,10 @@ _RUNNER_STANDARD_POOL_RE = re.compile(r"^gcp-runner-([a-z0-9]{1,12})-[0-9a-f]{16
 
 class PoolStoreConflictError(Exception):
     """Raised when an optimistic concurrency write (ifGenerationMatch) conflicts."""
+
+
+class PoolStoreTransientWriteError(RuntimeError):
+    """Raised when a GCS write fails with a retryable 429 or 5xx status."""
 
 
 @dataclass
@@ -345,7 +351,16 @@ class PoolStore:
         if resp.status_code == 429:
             count = self._inc_metric("rate_limits_429")
             logger.warning("GCS write rate-limited (429) on %s (total_429=%d)", object_name, count)
-            raise RuntimeError(f"GCS write rate-limited (429): {resp.text[:200]}")
+            raise PoolStoreTransientWriteError(f"GCS write rate-limited (429): {resp.text[:200]}")
+        if resp.status_code >= 500:
+            count = self._inc_metric("write_failures")
+            logger.error(
+                "GCS write failed (%d) on %s (total_write_failures=%d)",
+                resp.status_code,
+                object_name,
+                count,
+            )
+            raise PoolStoreTransientWriteError(f"GCS write failed ({resp.status_code}): {resp.text[:200]}")
         if resp.status_code >= 400:
             count = self._inc_metric("write_failures")
             logger.error(
@@ -685,10 +700,10 @@ class PoolStore:
             except PoolStoreConflictError:
                 logger.info("Job claim %s generation changed before finalize (runner=%s)", object_name, runner_name)
                 return
-            except TimeoutError as e:
+            except (TimeoutError, requests.Timeout) as e:
                 logger.warning("Timed out finalizing job claim %s (runner=%s): %s", object_name, runner_name, e)
                 return
-            except Exception as e:
+            except (PoolStoreTransientWriteError, requests.ConnectionError) as e:
                 if attempt == attempts - 1:
                     logger.warning(
                         "Failed to finalize job claim %s after %d attempt(s) (runner=%s): %s",
@@ -698,7 +713,11 @@ class PoolStore:
                         e,
                     )
                     return
-                time.sleep(random.uniform(0.03, 0.08) * (attempt + 1))
+                # Span GCS's 1-write/sec per-object 429 window (~0.45-0.55s then ~0.90-1.0s).
+                time.sleep(0.45 * (attempt + 1) + random.uniform(0.0, 0.1))
+            except Exception as e:
+                logger.warning("Failed to finalize job claim %s (runner=%s): %s", object_name, runner_name, e)
+                return
 
     def release_job_claim(
         self, app_key, scope, job_id, expected_generation=None, expected_runner_name=None, now=None

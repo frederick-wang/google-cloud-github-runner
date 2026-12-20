@@ -279,13 +279,15 @@ class GitHubClient:
 
     def list_runner_jobs_snapshot(self, should_continue=None):
         """Return queued managed jobs, in-progress template counts, and error status across the installation."""
-        headers = self._api_headers()
         queued_jobs = []
         in_progress_counts = Counter()
         seen_runs = set()
         had_errors = False
         aborted = False
+        if should_continue is not None and not should_continue():
+            return {"queued": queued_jobs, "in_progress_counts": in_progress_counts, "had_errors": True}
         try:
+            headers = self._api_headers()
             repos = self.list_installation_repositories(headers=headers, should_continue=should_continue)
         except TimeoutError:
             return {"queued": queued_jobs, "in_progress_counts": in_progress_counts, "had_errors": True}
