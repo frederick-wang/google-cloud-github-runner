@@ -60,7 +60,7 @@ module "gcs-github-runners-startup-script" {
   ]
 }
 
-# Dedicated GCS bucket for runtime pool configuration (pools.json, pending.json, reconcile_lease.json).
+# Dedicated GCS bucket for runtime pool configuration (pools.json, pending.json, reconcile_lease.json, claims/*.json).
 # Isolated from Terraform state, build staging (2-day TTL), and VM-readable startup scripts.
 module "gcs-github-runners-config" {
   source        = "git::https://github.com/GoogleCloudPlatform/cloud-foundation-fabric//modules/gcs?ref=v53.0.0"
@@ -78,6 +78,16 @@ module "gcs-github-runners-config" {
       condition = {
         num_newer_versions = 10
         with_state         = "ARCHIVED"
+      }
+    }
+    prune-job-claims = {
+      action = {
+        type = "Delete"
+      }
+      condition = {
+        age            = 1
+        matches_prefix = ["claims/"]
+        with_state     = "ANY"
       }
     }
   }
