@@ -420,13 +420,24 @@ class TestGitHubClientEnhancements:
 
         now_dt = datetime(2026, 12, 20, 12, 0, 0, tzinfo=timezone.utc)
         now_ts = now_dt.timestamp()
+        t_5s = (now_dt - timedelta(seconds=5)).isoformat().replace("+00:00", "Z")
         t_40s = (now_dt - timedelta(seconds=40)).isoformat().replace("+00:00", "Z")
         t_80s = (now_dt - timedelta(seconds=80)).isoformat().replace("+00:00", "Z")
         t_400s = (now_dt - timedelta(seconds=400)).isoformat().replace("+00:00", "Z")
 
+        # Newer 2xx delivery (even > cutoff) suppresses retrying older failure with same guid;
+        # page 1 -> page 2 cursor pagination stops when t_400s < since.
         page1 = MagicMock()
         page1.links = {"next": {"url": "https://api.github.com/app/hook/deliveries?cursor=abc&per_page=100"}}
         page1.json.return_value = [
+            {
+                "id": 9,
+                "guid": "guid-recovered",
+                "event": "workflow_job",
+                "status_code": 200,
+                "redelivery": True,
+                "delivered_at": t_5s,
+            },
             {
                 "id": 10,
                 "guid": "guid-cap",
@@ -449,22 +460,30 @@ class TestGitHubClientEnhancements:
         page2.json.return_value = [
             {
                 "id": 12,
-                "guid": "guid-cap",
+                "guid": "guid-recovered",
                 "event": "workflow_job",
-                "status_code": 503,
-                "redelivery": True,
+                "status_code": 500,
+                "redelivery": False,
                 "delivered_at": t_80s,
             },
             {
                 "id": 13,
                 "guid": "guid-cap",
                 "event": "workflow_job",
-                "status_code": 503,
-                "redelivery": True,
+                "status_code": 502,
+                "redelivery": False,
                 "delivered_at": t_80s,
             },
             {
                 "id": 14,
+                "guid": "guid-4xx",
+                "event": "workflow_job",
+                "status_code": 400,
+                "redelivery": False,
+                "delivered_at": t_80s,
+            },
+            {
+                "id": 15,
                 "guid": "guid-too-old",
                 "event": "workflow_job",
                 "status_code": 500,
@@ -484,12 +503,74 @@ class TestGitHubClientEnhancements:
         mock_post.side_effect = _post_side_effect
 
         client = GitHubClient()
-        redelivered = client.redeliver_failed_webhooks(now_ts - 300.0, now=now_ts)
+        guid_counts = {}
+        redelivered_t1 = client.redeliver_failed_webhooks(now_ts - 300.0, now=now_ts, guid_attempts=guid_counts)
 
         # Followed cursor to page 2 and stopped once t_400s < since (never fetched page 3).
         assert mock_get.call_count == 2
         assert mock_get.call_args_list[0].kwargs["params"] == {"per_page": 100}
         assert mock_get.call_args_list[1].args[0].endswith("cursor=abc&per_page=100")
         assert mock_get.call_args_list[1].kwargs["params"] is None
-        # ID 11 POST error did not abort ID 12; ID 13 exceeded MAX_REDELIVERY_ATTEMPTS=2 for guid-cap.
-        assert redelivered == [10, 12]
+        # ID 12 skipped because newer 2xx (id=9) exists; ID 13 skipped (max 1 retry/guid/tick);
+        # ID 11 POST error did not abort ID 14 (4xx).
+        assert redelivered_t1 == [10, 14]
+        assert guid_counts["guid-cap"] == 1
+
+        # Cross-tick retry of failed redelivery=True up to MAX_REDELIVERY_ATTEMPTS=2, even after cache clear!
+        GitHubClient.clear_caches()
+        tick2_page = MagicMock()
+        tick2_page.links = {}
+        tick2_page.json.return_value = [
+            {
+                "id": 20,
+                "guid": "guid-cap",
+                "event": "workflow_job",
+                "status_code": 503,
+                "redelivery": True,
+                "delivered_at": t_40s,
+            }
+        ]
+        mock_get.side_effect = [tick2_page]
+        redelivered_t2 = client.redeliver_failed_webhooks(now_ts - 300.0, now=now_ts, guid_attempts=guid_counts)
+        assert redelivered_t2 == [20]
+        assert guid_counts["guid-cap"] == 2
+
+        # Tick 3 (after cold start): guid-cap hit cap=2 in persisted guid_counts -> never loops again.
+        GitHubClient.clear_caches()
+        tick3_page = MagicMock()
+        tick3_page.links = {}
+        tick3_page.json.return_value = [
+            {
+                "id": 21,
+                "guid": "guid-cap",
+                "event": "workflow_job",
+                "status_code": 503,
+                "redelivery": True,
+                "delivered_at": t_40s,
+            }
+        ]
+        mock_get.side_effect = [tick3_page]
+        redelivered_t3 = client.redeliver_failed_webhooks(now_ts - 300.0, now=now_ts, guid_attempts=guid_counts)
+        assert redelivered_t3 == []
+
+        # Rate-limit (429) on POST /attempts must re-raise instead of silently advancing watermark.
+        err_resp = MagicMock()
+        err_resp.status_code = 429
+        http_err = req.HTTPError("429 Too Many Requests", response=err_resp)
+        mock_post.side_effect = http_err
+        rate_page = MagicMock()
+        rate_page.links = {}
+        rate_page.json.return_value = [
+            {
+                "id": 99,
+                "guid": "guid-rate",
+                "event": "workflow_job",
+                "status_code": 500,
+                "redelivery": False,
+                "delivered_at": t_40s,
+            }
+        ]
+        mock_get.side_effect = [rate_page]
+        with pytest.raises(req.HTTPError):
+            client.redeliver_failed_webhooks(now_ts - 300.0, now=now_ts)
+        assert client.last_delivery_cutoff is None

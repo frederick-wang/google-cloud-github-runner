@@ -2028,6 +2028,7 @@ class TestRedeliveryWatermarksAndBlindGap:
         assert mock_req_post.call_args.args[0].endswith("/app/hook/deliveries/9001/attempts")
         pending_after_t2, _ = store.load_pending()
         assert pending_after_t2["delivery_watermarks"]["app1"] == t2 - 20.0
+        assert pending_after_t2["redelivery_attempts"]["app1"]["guid-blind-gap"]["count"] == 1
 
     @patch("app.services.webhook_service.load_github_apps")
     @patch("app.services.webhook_service.build_github_client")
@@ -2036,7 +2037,7 @@ class TestRedeliveryWatermarksAndBlindGap:
     def test_per_app_delivery_watermark_isolates_app_failure(
         self, mock_gh_class, mock_gc_class, mock_build_gh, mock_load_apps, tmp_path
     ):
-        """An exception checking App A leaves App A's watermark unchanged while App B advances."""
+        """Legacy watermark migrates safely on partial failure; failed App A keeps its watermark while App B advances."""
         from collections import Counter
         from app.services.app_registry import GitHubAppConfig
         from app.services.pool_service import PoolStore
@@ -2050,11 +2051,13 @@ class TestRedeliveryWatermarksAndBlindGap:
             }
         )
         t1 = 1_800_000_000.0
+        legacy_wm = t1 - 400.0
+        # Start with legacy scalar only (pre-upgrade pending.json) to verify migration preserves app_a's watermark!
         store.save_pending(
             {
                 "inflight_ops": [],
                 "queued_retries": [],
-                "delivery_watermarks": {"app_a": t1 - 400.0, "app_b": t1 - 400.0},
+                "last_delivery_check_ts": legacy_wm,
                 "last_full_sweep_ts": t1 + 1000.0,
             }
         )
@@ -2076,10 +2079,13 @@ class TestRedeliveryWatermarksAndBlindGap:
             service.reconcile_queued_jobs()
 
         pending_after, _ = store.load_pending()
-        assert pending_after["delivery_watermarks"]["app_a"] == t1 - 400.0
+        assert pending_after["delivery_watermarks"]["app_a"] == legacy_wm
         assert pending_after["delivery_watermarks"]["app_b"] == t1 - 20.0
+        assert pending_after["last_delivery_check_ts"] == legacy_wm
         gh_b.redeliver_failed_webhooks.assert_called_once()
-        # Next tick 60s later retries app_a while keeping app_b throttled.
+        assert gh_b.redeliver_failed_webhooks.call_args.args[0] == legacy_wm - 2.0
+
+        # Next tick 60s later retries app_a from legacy_wm - 2.0 while keeping app_b throttled.
         gh_a.redeliver_failed_webhooks.side_effect = None
         gh_a.redeliver_failed_webhooks.return_value = [99]
         gh_a.last_delivery_cutoff = (t1 + 60.0) - 20.0
@@ -2087,7 +2093,9 @@ class TestRedeliveryWatermarksAndBlindGap:
             service.reconcile_queued_jobs()
 
         assert gh_a.redeliver_failed_webhooks.call_count == 2
+        assert gh_a.redeliver_failed_webhooks.call_args.args[0] == legacy_wm - 2.0
         assert gh_b.redeliver_failed_webhooks.call_count == 1
         pending_tick2, _ = store.load_pending()
         assert pending_tick2["delivery_watermarks"]["app_a"] == t1 + 40.0
         assert pending_tick2["delivery_watermarks"]["app_b"] == t1 - 20.0
+        assert pending_tick2["last_delivery_check_ts"] == t1 - 20.0

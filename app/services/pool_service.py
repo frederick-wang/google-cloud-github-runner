@@ -126,6 +126,7 @@ def _default_pending_doc():
         "queued_retries": [],
         "last_delivery_check_ts": 0.0,
         "delivery_watermarks": {},
+        "redelivery_attempts": {},
         "last_full_sweep_ts": 0.0,
         "last_full_sweep_by_app": {},
     }

@@ -12,7 +12,7 @@ import uuid
 
 from app.clients import GCloudClient, GitHubClient
 from app.clients.gcloud_client import GCEApiError, sanitize_label_value
-from app.clients.github_client import match_runner_label
+from app.clients.github_client import DELIVERY_CUTOFF_SECONDS, match_runner_label
 from app.services.analytics_service import AnalyticsService
 from app.services.app_registry import build_github_client, is_multi_app_configured, load_github_apps
 from app.services.pool_service import (
@@ -37,6 +37,8 @@ WEBHOOK_FAILOVER_BUDGET_SECONDS = 5.5
 JOB_CLAIM_TTL_SECONDS = 90.0
 DELIVERY_CHECK_INTERVAL_SECONDS = 300.0
 DELIVERY_WATERMARK_OVERLAP_SECONDS = 2.0
+REDELIVERY_ATTEMPTS_TTL_SECONDS = 86400.0
+MAX_PERSISTED_REDELIVERY_GUIDS = 500
 FULL_SWEEP_INTERVAL_SECONDS = 900.0
 STALE_PENDING_SECONDS = 1800.0
 ANALYTICS_EMIT_TIMEOUT = 1.5
@@ -682,11 +684,13 @@ class WebhookService:
             pending_doc, _ = self.pool_store.load_pending()
             legacy_delivery_ts = float(pending_doc.get("last_delivery_check_ts") or 0.0)
             delivery_watermarks = dict(pending_doc.get("delivery_watermarks") or {})
+            persisted_redelivery_attempts = dict(pending_doc.get("redelivery_attempts") or {})
             fallback_delivery_ts = 0.0 if delivery_watermarks else legacy_delivery_ts
             legacy_last_sweep_ts = float(pending_doc.get("last_full_sweep_ts") or 0.0)
             sweep_by_app = dict(pending_doc.get("last_full_sweep_by_app") or {})
 
             updated_delivery_watermarks = {}
+            updated_guid_attempts = {}
             if deadline is None or time.monotonic() < deadline:
                 for app_key, gh_client in gh_clients.items():
                     app_wm = float(delivery_watermarks.get(app_key, fallback_delivery_ts) or 0.0)
@@ -700,28 +704,82 @@ class WebhookService:
                         if app_wm > 0.0
                         else (now - DELIVERY_CHECK_INTERVAL_SECONDS)
                     )
+                    raw_app_attempts = persisted_redelivery_attempts.get(app_key)
+                    app_guid_counts = {}
+                    if isinstance(raw_app_attempts, dict):
+                        for g_key, entry in raw_app_attempts.items():
+                            if isinstance(entry, dict):
+                                ts = float(entry.get("ts") or 0.0)
+                                if ts and (now - ts) > REDELIVERY_ATTEMPTS_TTL_SECONDS:
+                                    continue
+                                app_guid_counts[str(g_key)] = int(entry.get("count") or 0)
+                            elif isinstance(entry, int):
+                                app_guid_counts[str(g_key)] = entry
+                    before_counts = dict(app_guid_counts)
                     try:
                         app_attempted = _redelivered_ids.setdefault(app_key, OrderedDict())
-                        redelivered = gh_client.redeliver_failed_webhooks(since, app_attempted)
+                        try:
+                            redelivered = gh_client.redeliver_failed_webhooks(
+                                since, app_attempted, guid_attempts=app_guid_counts
+                            )
+                        except TypeError:
+                            redelivered = gh_client.redeliver_failed_webhooks(since, app_attempted)
                         if redelivered:
                             logger.info("Reconcile redelivered %d webhook(s) for app %s", len(redelivered), app_key)
                         raw_cutoff = getattr(gh_client, "last_delivery_cutoff", None)
                         updated_delivery_watermarks[app_key] = (
-                            float(raw_cutoff) if isinstance(raw_cutoff, (int, float)) else (now - 20.0)
+                            float(raw_cutoff)
+                            if isinstance(raw_cutoff, (int, float)) and not isinstance(raw_cutoff, bool)
+                            else (now - DELIVERY_CUTOFF_SECONDS)
                         )
+                        changed = {
+                            g: cnt for g, cnt in app_guid_counts.items() if cnt > before_counts.get(g, 0)
+                        }
+                        if changed:
+                            updated_guid_attempts[app_key] = changed
                     except Exception as e:
                         logger.warning("Reconcile webhook delivery check failed for app %s: %s", app_key, e)
 
-            if updated_delivery_watermarks:
+            if updated_delivery_watermarks or updated_guid_attempts:
                 all_app_keys = set(gh_clients.keys())
 
                 def _record_delivery_watermarks(doc):
                     per_app = dict(doc.get("delivery_watermarks") or {})
+                    legacy_ts = float(doc.get("last_delivery_check_ts") or 0.0)
+                    if not per_app and legacy_ts > 0.0:
+                        for ak in all_app_keys:
+                            per_app[ak] = legacy_ts
                     for ak, wm in updated_delivery_watermarks.items():
-                        per_app[ak] = wm
+                        per_app[ak] = max(float(per_app.get(ak) or 0.0), float(wm))
                     doc["delivery_watermarks"] = per_app
                     if all_app_keys and all(ak in per_app for ak in all_app_keys):
-                        doc["last_delivery_check_ts"] = min(float(per_app[ak]) for ak in all_app_keys)
+                        doc["last_delivery_check_ts"] = min(float(per_app[ak] or 0.0) for ak in all_app_keys)
+
+                    if updated_guid_attempts:
+                        attempts_by_app = dict(doc.get("redelivery_attempts") or {})
+                        for ak, changed in updated_guid_attempts.items():
+                            existing = dict(attempts_by_app.get(ak) or {})
+                            pruned = {}
+                            for g_key, entry in existing.items():
+                                if isinstance(entry, dict):
+                                    ts = float(entry.get("ts") or 0.0)
+                                    if ts and (now - ts) > REDELIVERY_ATTEMPTS_TTL_SECONDS:
+                                        continue
+                                    pruned[str(g_key)] = {"count": int(entry.get("count") or 0), "ts": ts or now}
+                                elif isinstance(entry, int):
+                                    pruned[str(g_key)] = {"count": entry, "ts": now}
+                            for g_key, cnt in changed.items():
+                                prev_cnt = pruned.get(g_key, {}).get("count", 0)
+                                pruned[g_key] = {"count": max(prev_cnt, int(cnt)), "ts": now}
+                            if len(pruned) > MAX_PERSISTED_REDELIVERY_GUIDS:
+                                newest = sorted(
+                                    pruned.items(),
+                                    key=lambda item: float(item[1].get("ts") or 0.0),
+                                    reverse=True,
+                                )[:MAX_PERSISTED_REDELIVERY_GUIDS]
+                                pruned = dict(newest)
+                            attempts_by_app[ak] = pruned
+                        doc["redelivery_attempts"] = attempts_by_app
 
                 self.pool_store.mutate_pending(_record_delivery_watermarks)
 
