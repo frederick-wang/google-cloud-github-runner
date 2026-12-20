@@ -703,9 +703,10 @@ class WebhookService:
                     self.pool_store.mutate_pending(lambda doc: doc.__setitem__("last_delivery_check_ts", now))
 
             swept_apps_clean = []
+            fallback_sweep_ts = 0.0 if sweep_by_app else legacy_last_sweep_ts
             if deadline is None or time.monotonic() < deadline:
                 for app_key, gh_client in gh_clients.items():
-                    app_last_sweep = float(sweep_by_app.get(app_key, legacy_last_sweep_ts) or 0.0)
+                    app_last_sweep = float(sweep_by_app.get(app_key, fallback_sweep_ts) or 0.0)
                     if not force_sweep and (now - app_last_sweep) < FULL_SWEEP_INTERVAL_SECONDS:
                         continue
                     if deadline is not None and time.monotonic() >= deadline:
@@ -1091,31 +1092,40 @@ class WebhookService:
         visible_names = set()
         had_error = False
         filter_app = app_key if is_multi_app_configured() else None
+        targets_enabled = {}
+        target_pool_keys = {}
         for pool in self.pool_store.get_pools(include_archived=False):
             for zone in pool.zones:
-                try:
-                    snap = self.gcloud_client.list_runner_status_snapshot(
-                        project_id=pool.project_id, zone=zone, app_key=filter_app
+                pair = (pool.project_id, zone)
+                targets_enabled[pair] = targets_enabled.get(pair, False) or bool(pool.enabled)
+                target_pool_keys.setdefault(pair, pool.key)
+
+        for (proj_id, zone), is_enabled in targets_enabled.items():
+            try:
+                snap = self.gcloud_client.list_runner_status_snapshot(
+                    project_id=proj_id, zone=zone, app_key=filter_app
+                )
+                if isinstance(snap, dict) and "booting" in snap and "running" in snap:
+                    total_booting.update(self._normalize_count_map(snap["booting"]))
+                    total_running.update(self._normalize_count_map(snap["running"]))
+                    visible_names.update(snap.get("names") or ())
+                else:
+                    booting, running = self.gcloud_client.list_runner_status_counts(
+                        project_id=proj_id, zone=zone, app_key=filter_app
                     )
-                    if isinstance(snap, dict) and "booting" in snap and "running" in snap:
-                        total_booting.update(self._normalize_count_map(snap["booting"]))
-                        total_running.update(self._normalize_count_map(snap["running"]))
-                        visible_names.update(snap.get("names") or ())
-                    else:
-                        booting, running = self.gcloud_client.list_runner_status_counts(
-                            project_id=pool.project_id, zone=zone, app_key=filter_app
-                        )
-                        total_booting.update(self._normalize_count_map(booting))
-                        total_running.update(self._normalize_count_map(running))
-                except Exception as e:
+                    total_booting.update(self._normalize_count_map(booting))
+                    total_running.update(self._normalize_count_map(running))
+            except Exception as e:
+                if is_enabled:
                     had_error = True
-                    logger.warning(
-                        "Reconcile failed to count VMs in pool %s (%s/%s): %s",
-                        pool.key,
-                        pool.project_id,
-                        zone,
-                        e,
-                    )
+                logger.warning(
+                    "Reconcile failed to count VMs in pool %s (%s/%s, enabled=%s): %s",
+                    target_pool_keys.get((proj_id, zone), "?"),
+                    proj_id,
+                    zone,
+                    is_enabled,
+                    e,
+                )
         return total_booting, total_running, visible_names, had_error
 
     def _get_vm_status_counts(self, app_key=None):

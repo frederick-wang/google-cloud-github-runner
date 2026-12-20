@@ -404,6 +404,26 @@ class TestComputeRetryAndRequestId:
         assert client.last_operation_name == "op-wait-timeout"
         assert client.last_operation_status == "RUNNING"
 
+        # Case 3: /wait returns transient HTTP 503 GCEApiError after insert succeeded.
+        mock_session.request.side_effect = [
+            _mock_response(200, {"name": "op-wait-503", "status": "PENDING"}),
+            _mock_response(503, {"error": {"message": "backend error"}}),
+        ]
+        name3 = client.create_runner_instance("jit", template, "gcp-runner-run3", wait_for_operation=True)
+        assert name3 == "gcp-runner-run3"
+        assert client.last_operation_name == "op-wait-503"
+        assert client.last_operation_status == "RUNNING"
+
+        # Case 4: /wait returns DONE with no error.
+        mock_session.request.side_effect = [
+            _mock_response(200, {"name": "op-wait-done", "status": "PENDING"}),
+            _mock_response(200, {"name": "op-wait-done", "status": "DONE"}),
+        ]
+        name4 = client.create_runner_instance("jit", template, "gcp-runner-run4", wait_for_operation=True)
+        assert name4 == "gcp-runner-run4"
+        assert client.last_operation_name == "op-wait-done"
+        assert client.last_operation_status == "DONE"
+
     def test_list_runner_status_snapshot_normalizes_dotted_labels_and_returns_names(self, mock_env_vars, mock_session):
         """list_runner_status_snapshot normalizes gha-runner labels and returns visible instance names."""
         mock_session.request.return_value = _mock_response(

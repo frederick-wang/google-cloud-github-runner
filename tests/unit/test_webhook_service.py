@@ -1677,11 +1677,13 @@ class TestReconcileLroAndSweepHardening:
             "queued": [
                 {"template": "gcp-mid", "repo": "o/r", "org": None, "job_id": 1, "created_at": "2020-01-01T00:00:00Z"},
                 {"template": "gcp-mid", "repo": "o/r", "org": None, "job_id": 2, "created_at": "2020-01-01T00:00:00Z"},
+                {"template": "gcp-mid", "repo": "o/r", "org": None, "job_id": 3, "created_at": "2020-01-01T00:00:00Z"},
             ],
             "in_progress_counts": Counter(),
         }
         # Only op-already-visible is in live instances; op-invisible is not visible yet.
-        # Combined booting capacity = 1 (live) + 1 (invisible inflight) = 2 -> deficit 0.
+        # Combined booting capacity = 1 (live) + 1 (invisible inflight) = 2 -> deficit = 3 - 2 = 1.
+        # Fails if invisible inflight is ignored (spawns 2) OR if visible inflight is double-counted (spawns 0).
         mock_gc_class.return_value.list_runner_status_snapshot.return_value = {
             "booting": Counter({"gcp-mid": 1}),
             "running": Counter(),
@@ -1689,12 +1691,12 @@ class TestReconcileLroAndSweepHardening:
         }
 
         service = WebhookService(pool_store=store)
-        service._handle_queued_job = Mock(return_value="gcp-runner-dup")
+        service._handle_queued_job = Mock(return_value="gcp-runner-deficit-1")
 
         created, clean = service._sweep_single_app_with_status(gh, app_key="default")
         assert clean is True
-        assert created == []
-        service._handle_queued_job.assert_not_called()
+        assert created == ["gcp-runner-deficit-1"]
+        assert service._handle_queued_job.call_count == 1
 
     @patch("app.services.webhook_service.GCloudClient")
     @patch("app.services.webhook_service.GitHubClient")
@@ -1825,6 +1827,43 @@ class TestReconcileLroAndSweepHardening:
         assert "app_ok" in pending_after["last_full_sweep_by_app"]
         assert "app_fail" not in pending_after["last_full_sweep_by_app"]
         assert pending_after["last_full_sweep_ts"] == 0.0
+
+        # Add a paused failing pool; tick 2 keeps app_ok throttled while app_fail retries cleanly once zone b heals.
+        store.save_config(
+            {
+                "pools": [
+                    {
+                        "key": "p1",
+                        "project_id": "example-p1",
+                        "zones": ["us-central1-a", "us-central1-b"],
+                        "weight": 100,
+                        "enabled": True,
+                    },
+                    {
+                        "key": "paused",
+                        "project_id": "example-paused",
+                        "zones": ["us-central1-c"],
+                        "weight": 50,
+                        "enabled": False,
+                    },
+                ]
+            }
+        )
+
+        def _healed_enabled_paused_broken(project_id=None, zone=None, app_key=None):
+            if project_id == "example-paused":
+                raise RuntimeError("paused project 403")
+            return {"booting": Counter(), "running": Counter(), "names": set()}
+
+        mock_gc_class.return_value.list_runner_status_snapshot.side_effect = _healed_enabled_paused_broken
+        service._handle_queued_job = Mock(return_value="gcp-runner-p1-healed")
+        created_tick2 = service.reconcile_queued_jobs()
+        assert created_tick2 == ["gcp-runner-p1-healed"]
+        assert gh_ok.list_runner_jobs_snapshot.call_count == 1  # still throttled
+        assert gh_fail.list_runner_jobs_snapshot.call_count == 2  # retried & succeeded
+        pending_tick2, _ = store.load_pending()
+        assert "app_fail" in pending_tick2["last_full_sweep_by_app"]
+        assert pending_tick2["last_full_sweep_ts"] > 0.0
 
     @patch("app.services.webhook_service.GCloudClient")
     @patch("app.services.webhook_service.GitHubClient")
