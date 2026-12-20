@@ -2670,3 +2670,142 @@ class TestRedeliveryWatermarksAndBlindGap:
             ("mutate_pending", "spawned", "gcp-runner-p1-ordered11112222"),
             ("analytics", "spawned", "gcp-runner-p1-ordered11112222"),
         ]
+
+    @patch("app.clients.github_client.requests.get")
+    @patch("app.services.webhook_service.load_github_apps")
+    @patch("app.services.webhook_service.build_github_client")
+    @patch("app.services.webhook_service.GCloudClient")
+    @patch("app.services.webhook_service.GitHubClient")
+    def test_reconcile_renews_lease_during_slow_delivery_pagination_and_stops_at_deadline(
+        self, mock_gh_class, mock_gc_class, mock_build_gh, mock_load_apps, mock_req_get, tmp_path
+    ):
+        """Slow 23s-per-page delivery pagination renews reconcile lease mid-scan and aborts before 150s deadline."""
+        from collections import Counter
+        from datetime import datetime, timezone
+        from app.clients.github_client import GitHubClient
+        from app.services.app_registry import GitHubAppConfig
+        from app.services.pool_service import PoolStore
+
+        store = PoolStore(local_path=str(tmp_path))
+        store.save_config(
+            {
+                "pools": [
+                    {"key": "p1", "project_id": "example-p1", "zones": ["us-central1-a"], "weight": 100, "enabled": True}
+                ]
+            }
+        )
+        t1 = 1_800_000_000.0
+        old_wm = t1 - 600.0
+        store.save_pending(
+            {
+                "inflight_ops": [],
+                "queued_retries": [],
+                "delivery_watermarks": {"app1": old_wm},
+                "last_delivery_check_ts": old_wm,
+                "last_full_sweep_ts": t1,
+            }
+        )
+        mock_load_apps.return_value = [
+            GitHubAppConfig(key="app1", app_id="1", installation_id="10", private_key="P", webhook_secret="S")
+        ]
+
+        mono_val = [1000.0]
+        recent_iso = datetime.fromtimestamp(t1 - 40.0, tz=timezone.utc).isoformat().replace("+00:00", "Z")
+
+        def _slow_page_get(*args, **kwargs):
+            mono_val[0] += 23.0
+            resp = Mock()
+            resp.links = {"next": {"url": "https://api.github.com/app/hook/deliveries?cursor=next"}}
+            resp.json.return_value = [
+                {
+                    "id": int(mono_val[0]),
+                    "guid": f"g-{mono_val[0]}",
+                    "event": "workflow_job",
+                    "status_code": 200,
+                    "delivered_at": recent_iso,
+                }
+            ]
+            return resp
+
+        mock_req_get.side_effect = _slow_page_get
+        real_gh = GitHubClient(app_id="1", installation_id="10", private_key="PEM", app_key="app1")
+        real_gh._generate_jwt = Mock(return_value="JWT")
+        real_gh.list_runner_jobs_snapshot = Mock(
+            return_value={"queued": [], "in_progress_counts": Counter(), "had_errors": False}
+        )
+        mock_build_gh.return_value = real_gh
+
+        store.renew_reconcile_lease = Mock(wraps=store.renew_reconcile_lease)
+        service = WebhookService(pool_store=store)
+
+        with patch("app.services.webhook_service.time.time", return_value=t1), patch(
+            "app.services.webhook_service.time.monotonic", side_effect=lambda: mono_val[0]
+        ), patch("app.utils.deadline.time.monotonic", side_effect=lambda: mono_val[0]), patch(
+            "app.clients.github_client.datetime"
+        ) as mock_dt:
+            mock_dt.now.return_value = datetime.fromtimestamp(t1, tz=timezone.utc)
+            mock_dt.fromisoformat = datetime.fromisoformat
+            service.reconcile_queued_jobs(force_sweep=False, max_duration_seconds=150.0)
+
+        # Must have renewed lease at least twice during slow pagination and aborted before running all 10 pages!
+        assert store.renew_reconcile_lease.call_count >= 2
+        assert mock_req_get.call_count < 10
+        assert real_gh.last_delivery_aborted is True
+        # Aborted scan holds watermark and does NOT trigger a false sweep.
+        real_gh.list_runner_jobs_snapshot.assert_not_called()
+        pending_after, _ = store.load_pending()
+        assert pending_after["delivery_watermarks"]["app1"] == old_wm
+
+    @patch("app.services.webhook_service.load_github_apps")
+    @patch("app.services.webhook_service.build_github_client")
+    @patch("app.services.webhook_service.GCloudClient")
+    @patch("app.services.webhook_service.GitHubClient")
+    def test_truncated_fallback_sweep_holds_watermark_when_snapshot_has_per_repo_error(
+        self, mock_gh_class, mock_gc_class, mock_build_gh, mock_load_apps, tmp_path
+    ):
+        """A per-repo 502 (had_errors=True, even with queued=[]) keeps clean=False and holds truncated watermark."""
+        from collections import Counter
+        from app.services.app_registry import GitHubAppConfig
+        from app.services.pool_service import PoolStore
+
+        store = PoolStore(local_path=str(tmp_path))
+        store.save_config(
+            {
+                "pools": [
+                    {"key": "p1", "project_id": "example-p1", "zones": ["us-central1-a"], "weight": 100, "enabled": True}
+                ]
+            }
+        )
+        t1 = 1_800_000_000.0
+        old_wm = t1 - 600.0
+        store.save_pending(
+            {
+                "inflight_ops": [],
+                "queued_retries": [],
+                "delivery_watermarks": {"app1": old_wm},
+                "last_delivery_check_ts": old_wm,
+                "last_full_sweep_by_app": {"app1": t1 - 60.0},
+            }
+        )
+        mock_load_apps.return_value = [
+            GitHubAppConfig(key="app1", app_id="1", installation_id="10", private_key="P", webhook_secret="S")
+        ]
+        gh = Mock()
+        gh.last_delivery_cutoff = None
+        gh.last_delivery_aborted = False
+        gh.last_delivery_post_sweep_cutoff = t1 - 20.0
+        gh.redeliver_failed_webhooks.return_value = []
+        gh.list_runner_jobs_snapshot.return_value = {
+            "queued": [],
+            "in_progress_counts": Counter(),
+            "had_errors": True,
+        }
+        mock_build_gh.return_value = gh
+
+        service = WebhookService(pool_store=store)
+        with patch("app.services.webhook_service.time.time", return_value=t1):
+            service.reconcile_queued_jobs()
+
+        pending_after, _ = store.load_pending()
+        assert pending_after["delivery_watermarks"]["app1"] == old_wm
+        assert pending_after["last_full_sweep_by_app"]["app1"] == t1 - 60.0

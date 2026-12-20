@@ -398,3 +398,36 @@ class TestPoolStore:
         assert ok_g is False and gen_g is None and runner_g == "gcp-runner-p1-peer"
         assert session.request.call_args_list[0].kwargs["params"]["ifGenerationMatch"] == "0"
         assert session.request.call_args_list[0].kwargs["params"]["name"] == "claims/personal-owner-repo-42.json"
+
+    def test_finalize_job_claim_retries_transient_gcs_429_and_succeeds(self):
+        """finalize_job_claim retries transient GCS 429 before giving up so spawned claims persist."""
+        gcs_store = PoolStore(bucket="cfg-bucket", local_path="")
+        session = MagicMock()
+
+        def _resp(code, data):
+            r = MagicMock()
+            r.status_code = code
+            r.json.return_value = data
+            r.text = str(data)
+            return r
+
+        session.request.side_effect = [
+            _resp(429, {"error": {"message": "Rate Limit Exceeded"}}),
+            _resp(200, {"generation": "22"}),
+        ]
+        with patch.object(GCloudClient, "_get_session", return_value=session), patch(
+            "app.services.pool_service.time.sleep"
+        ) as mock_sleep:
+            gcs_store.finalize_job_claim(
+                "personal",
+                "owner/repo",
+                42,
+                "gcp-runner-p1-retryok",
+                expected_generation="21",
+                ttl_seconds=1800.0,
+                now=1_800_000_000.0,
+            )
+
+        assert session.request.call_count == 2
+        mock_sleep.assert_called_once()
+        assert session.request.call_args_list[1].kwargs["params"]["ifGenerationMatch"] == "21"

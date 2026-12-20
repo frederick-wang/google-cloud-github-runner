@@ -84,6 +84,7 @@ class GitHubClient:
         self._runner_group_ids = {}
         self.last_delivery_cutoff = None
         self.last_delivery_truncated = False
+        self.last_delivery_aborted = False
         self.last_delivery_post_sweep_cutoff = None
 
         if not all([self.app_id, self.installation_id]) or not (self.private_key_path or self.private_key):
@@ -248,17 +249,19 @@ class GitHubClient:
         data = response.json()
         return data["encoded_jit_config"], data["runner"]["id"]
 
-    def list_installation_repositories(self, headers=None):
+    def list_installation_repositories(self, headers=None, should_continue=None):
         """Return the installation's repositories as {'name', 'org'} dicts."""
         headers = headers or self._api_headers()
         repos = []
         page = 1
         while True:
+            if should_continue is not None and not should_continue():
+                raise TimeoutError("Repository listing aborted by reconcile deadline or lease loss")
             response = requests.get(
                 "https://api.github.com/installation/repositories",
                 headers=headers,
                 params={"per_page": 100, "page": page},
-                timeout=REQUEST_TIMEOUT,
+                timeout=capped_timeout(REQUEST_TIMEOUT),
             )
             response.raise_for_status()
             repositories = response.json().get("repositories", [])
@@ -274,22 +277,36 @@ class GitHubClient:
                 return repos
             page += 1
 
-    def list_runner_jobs_snapshot(self):
-        """Return queued managed jobs and in-progress template counts across the installation."""
+    def list_runner_jobs_snapshot(self, should_continue=None):
+        """Return queued managed jobs, in-progress template counts, and error status across the installation."""
         headers = self._api_headers()
         queued_jobs = []
         in_progress_counts = Counter()
         seen_runs = set()
-        for repo in self.list_installation_repositories(headers=headers):
+        had_errors = False
+        aborted = False
+        try:
+            repos = self.list_installation_repositories(headers=headers, should_continue=should_continue)
+        except TimeoutError:
+            return {"queued": queued_jobs, "in_progress_counts": in_progress_counts, "had_errors": True}
+
+        for repo in repos:
+            if should_continue is not None and not should_continue():
+                had_errors = True
+                break
             try:
                 for run_status in ("queued", "in_progress"):
                     page = 1
                     while True:
+                        if should_continue is not None and not should_continue():
+                            had_errors = True
+                            aborted = True
+                            break
                         response = requests.get(
                             f"https://api.github.com/repos/{repo['name']}/actions/runs",
                             headers=headers,
                             params={"status": run_status, "per_page": 100, "page": page},
-                            timeout=REQUEST_TIMEOUT,
+                            timeout=capped_timeout(REQUEST_TIMEOUT),
                         )
                         response.raise_for_status()
                         runs = response.json().get("workflow_runs", [])
@@ -299,11 +316,15 @@ class GitHubClient:
                             seen_runs.add(run["id"])
                             jobs_page = 1
                             while True:
+                                if should_continue is not None and not should_continue():
+                                    had_errors = True
+                                    aborted = True
+                                    break
                                 jobs_response = requests.get(
                                     f"https://api.github.com/repos/{repo['name']}/actions/runs/{run['id']}/jobs",
                                     headers=headers,
                                     params={"per_page": 100, "page": jobs_page},
-                                    timeout=REQUEST_TIMEOUT,
+                                    timeout=capped_timeout(REQUEST_TIMEOUT),
                                 )
                                 jobs_response.raise_for_status()
                                 run_jobs = jobs_response.json().get("jobs", [])
@@ -331,17 +352,29 @@ class GitHubClient:
                                 if len(run_jobs) < 100:
                                     break
                                 jobs_page += 1
-                        if len(runs) < 100:
+                            if aborted:
+                                break
+                        if aborted or len(runs) < 100:
                             break
                         page += 1
+                    if aborted:
+                        break
+            except TimeoutError:
+                had_errors = True
+                aborted = True
+                break
             except requests.HTTPError as e:
                 status_code = e.response.status_code if e.response is not None else None
                 if status_code in (401, 403, 429):
                     raise
+                had_errors = True
                 logger.warning("Failed to scan %s: %s", repo["name"], e)
             except requests.RequestException as e:
+                had_errors = True
                 logger.warning("Failed to scan %s: %s", repo["name"], e)
-        return {"queued": queued_jobs, "in_progress_counts": in_progress_counts}
+            if aborted:
+                break
+        return {"queued": queued_jobs, "in_progress_counts": in_progress_counts, "had_errors": had_errors}
 
     def list_queued_gcp_jobs(self):
         """Return queued workflow jobs carrying a managed runner label across the installation."""
@@ -359,7 +392,9 @@ class GitHubClient:
         response.raise_for_status()
         return response.json().get("status")
 
-    def redeliver_failed_webhooks(self, since_timestamp, attempted_ids=None, now=None, guid_attempts=None):
+    def redeliver_failed_webhooks(
+        self, since_timestamp, attempted_ids=None, now=None, guid_attempts=None, should_continue=None
+    ):
         """Redeliver recent failed workflow_job webhook deliveries using the App JWT.
 
         Paginates unfiltered GET /app/hook/deliveries (per_page=100, no status=failure)
@@ -372,6 +407,7 @@ class GitHubClient:
         cutoff = now_ts - DELIVERY_CUTOFF_SECONDS
         self.last_delivery_cutoff = None
         self.last_delivery_truncated = False
+        self.last_delivery_aborted = False
         self.last_delivery_post_sweep_cutoff = None
 
         headers = self._app_jwt_headers()
@@ -383,14 +419,22 @@ class GitHubClient:
         tick_attempted_guids = set()
         earliest_failed_retry_ts = None
         truncated = False
+        aborted = False
 
         for page_idx in range(MAX_DELIVERY_PAGES):
-            response = requests.get(
-                url,
-                headers=headers,
-                params=params,
-                timeout=REQUEST_TIMEOUT,
-            )
+            if should_continue is not None and not should_continue():
+                aborted = True
+                break
+            try:
+                response = requests.get(
+                    url,
+                    headers=headers,
+                    params=params,
+                    timeout=capped_timeout(REQUEST_TIMEOUT),
+                )
+            except TimeoutError:
+                aborted = True
+                break
             response.raise_for_status()
             page_items = response.json()
             if not isinstance(page_items, list) or not page_items:
@@ -444,13 +488,19 @@ class GitHubClient:
                 if max(in_mem_attempts, persisted_attempts) >= MAX_REDELIVERY_ATTEMPTS:
                     continue
 
+                if should_continue is not None and not should_continue():
+                    aborted = True
+                    break
                 try:
                     retry_resp = requests.post(
                         f"https://api.github.com/app/hook/deliveries/{delivery_id}/attempts",
                         headers=headers,
-                        timeout=REQUEST_TIMEOUT,
+                        timeout=capped_timeout(REQUEST_TIMEOUT),
                     )
                     retry_resp.raise_for_status()
+                except TimeoutError:
+                    aborted = True
+                    break
                 except requests.HTTPError as e:
                     resp_obj = getattr(e, "response", None)
                     resp_code = getattr(resp_obj, "status_code", None)
@@ -502,7 +552,7 @@ class GitHubClient:
 
                 redelivered.append(delivery_id)
 
-            if reached_older:
+            if aborted or reached_older:
                 break
             links = getattr(response, "links", None)
             next_link = links.get("next") if isinstance(links, dict) else None
@@ -518,6 +568,13 @@ class GitHubClient:
                 break
             url = next_url
             params = None
+
+        self.last_delivery_aborted = bool(aborted)
+        if aborted:
+            self.last_delivery_cutoff = None
+            self.last_delivery_truncated = False
+            self.last_delivery_post_sweep_cutoff = None
+            return redelivered
 
         if earliest_failed_retry_ts is not None:
             bounded_fail_ts = max(now_ts - MAX_DELIVERY_HOLD_SECONDS, earliest_failed_retry_ts)

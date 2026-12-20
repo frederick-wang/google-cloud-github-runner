@@ -752,3 +752,57 @@ class TestGitHubClientEnhancements:
         assert client.last_delivery_truncated is True
         assert client.last_delivery_post_sweep_cutoff == now_ts - 20.0
         assert any("holding delivery watermark" in r.message for r in caplog.records)
+
+    @patch("app.clients.github_client.requests.get")
+    @patch.object(GitHubClient, "_generate_jwt", return_value="JWT_TOKEN")
+    @patch.object(GitHubClient, "get_installation_access_token", return_value="TOK")
+    def test_pagination_respects_should_continue_and_snapshot_reports_per_repo_502(
+        self, mock_tok, mock_jwt, mock_get, mock_env_vars
+    ):
+        """Delivery pagination aborts via should_continue; snapshot marks had_errors=True on per-repo 502."""
+        from datetime import datetime, timedelta, timezone
+        import requests as req
+
+        now_dt = datetime(2026, 12, 20, 12, 0, 0, tzinfo=timezone.utc)
+        now_ts = now_dt.timestamp()
+        t_40s = (now_dt - timedelta(seconds=40)).isoformat().replace("+00:00", "Z")
+
+        # Delivery pagination stops before page 3 when should_continue flips False.
+        page = MagicMock()
+        page.links = {"next": {"url": "https://api.github.com/app/hook/deliveries?cursor=next"}}
+        page.json.return_value = [
+            {"id": 501, "guid": "g1", "event": "workflow_job", "status_code": 200, "delivered_at": t_40s}
+        ]
+        mock_get.return_value = page
+        calls = [0]
+
+        def _continue_two_pages():
+            calls[0] += 1
+            return calls[0] <= 2
+
+        client = GitHubClient()
+        client.redeliver_failed_webhooks(now_ts - 300.0, now=now_ts, should_continue=_continue_two_pages)
+        assert mock_get.call_count == 2
+        assert client.last_delivery_aborted is True
+        assert client.last_delivery_cutoff is None
+        assert client.last_delivery_truncated is False
+
+        # Snapshot marks had_errors=True when repo B returns 502 while repo A succeeds empty.
+        repos_resp = MagicMock()
+        repos_resp.json.return_value = {
+            "repositories": [
+                {"full_name": "org/repo-ok", "owner": {"login": "org", "type": "Organization"}},
+                {"full_name": "org/repo-502", "owner": {"login": "org", "type": "Organization"}},
+            ]
+        }
+        empty_runs = MagicMock()
+        empty_runs.json.return_value = {"workflow_runs": []}
+        err_502 = MagicMock()
+        err_502.status_code = 502
+        fail_resp = MagicMock()
+        fail_resp.raise_for_status.side_effect = req.HTTPError("502 Bad Gateway", response=err_502)
+
+        mock_get.side_effect = [repos_resp, empty_runs, empty_runs, fail_resp]
+        snap = client.list_runner_jobs_snapshot()
+        assert snap["queued"] == []
+        assert snap["had_errors"] is True

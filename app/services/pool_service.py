@@ -659,9 +659,9 @@ class PoolStore:
             return False, None, None
 
     def finalize_job_claim(
-        self, app_key, scope, job_id, runner_name, expected_generation=None, ttl_seconds=1800.0, now=None
+        self, app_key, scope, job_id, runner_name, expected_generation=None, ttl_seconds=1800.0, now=None, max_attempts=3
     ):
-        """Record the spawned runner name on an existing job claim (best-effort)."""
+        """Record the spawned runner name on an existing job claim with retries on transient write errors."""
         if not self.is_persistent or job_id is None:
             return
         object_name = self._claim_object_name(app_key, scope, job_id)
@@ -672,17 +672,33 @@ class PoolStore:
             "updated_at": now_ts,
             "expires_at": now_ts + float(ttl_seconds),
         }
-        try:
-            if self.bucket:
-                self._gcs_write_json(object_name, payload, expected_generation=expected_generation)
-            else:
-                self._local_write_json(
-                    self._local_claim_file(object_name), payload, expected_generation=expected_generation
-                )
-        except PoolStoreConflictError:
-            logger.info("Job claim %s generation changed before finalize (runner=%s)", object_name, runner_name)
-        except Exception as e:
-            logger.warning("Failed to finalize job claim %s (runner=%s): %s", object_name, runner_name, e)
+        attempts = max(1, int(max_attempts))
+        for attempt in range(attempts):
+            try:
+                if self.bucket:
+                    self._gcs_write_json(object_name, payload, expected_generation=expected_generation)
+                else:
+                    self._local_write_json(
+                        self._local_claim_file(object_name), payload, expected_generation=expected_generation
+                    )
+                return
+            except PoolStoreConflictError:
+                logger.info("Job claim %s generation changed before finalize (runner=%s)", object_name, runner_name)
+                return
+            except TimeoutError as e:
+                logger.warning("Timed out finalizing job claim %s (runner=%s): %s", object_name, runner_name, e)
+                return
+            except Exception as e:
+                if attempt == attempts - 1:
+                    logger.warning(
+                        "Failed to finalize job claim %s after %d attempt(s) (runner=%s): %s",
+                        object_name,
+                        attempts,
+                        runner_name,
+                        e,
+                    )
+                    return
+                time.sleep(random.uniform(0.03, 0.08) * (attempt + 1))
 
     def release_job_claim(
         self, app_key, scope, job_id, expected_generation=None, expected_runner_name=None, now=None
