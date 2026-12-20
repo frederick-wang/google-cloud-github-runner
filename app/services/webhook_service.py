@@ -34,7 +34,9 @@ _job_claims = {}
 _last_nonpersistent_sweep_mono = 0.0
 
 WEBHOOK_FAILOVER_BUDGET_SECONDS = 5.5
+WAIT_SPAWN_BUDGET_CAP_SECONDS = 75.0
 JOB_CLAIM_TTL_SECONDS = 90.0
+RECONCILE_LEASE_RENEW_INTERVAL_SECONDS = 60.0
 DELIVERY_CHECK_INTERVAL_SECONDS = 300.0
 DELIVERY_WATERMARK_OVERLAP_SECONDS = 2.0
 REDELIVERY_ATTEMPTS_TTL_SECONDS = 86400.0
@@ -43,6 +45,16 @@ FULL_SWEEP_INTERVAL_SECONDS = 900.0
 STALE_PENDING_SECONDS = 1800.0
 ANALYTICS_EMIT_TIMEOUT = 1.5
 ANALYTICS_EMIT_BUDGET_SECONDS = 2.0
+_UNSET = object()
+
+
+def _should_wait_for_operation(deadline, nonblocking_spawns=False):
+    """Wait synchronously on GCE insert only when non-interactive and >=40s of budget remain."""
+    if nonblocking_spawns:
+        return False
+    if deadline is None:
+        return True
+    return (deadline - time.monotonic()) >= 40.0
 
 
 def clear_webhook_caches():
@@ -101,6 +113,15 @@ def _update_job_claim(claim_key, runner_name):
 def _release_job_claim(claim_key):
     with _job_claims_lock:
         _job_claims.pop(claim_key, None)
+
+
+def _release_job_claim_if_runner(claim_key, runner_name):
+    if not runner_name:
+        return
+    with _job_claims_lock:
+        existing = _job_claims.get(claim_key)
+        if existing is not None and existing[1] == runner_name:
+            _job_claims.pop(claim_key, None)
 
 
 class WebhookService:
@@ -166,6 +187,8 @@ class WebhookService:
                     delivery_id,
                 )
                 claim_key = None
+                store_claim_scope = repo_name or org_name or "global"
+                store_claim_gen = None
                 if job_id is not None:
                     claim_key = _job_claim_key(self.app_key, repo_name, org_name, job_id)
                     acquired, existing_runner = _try_acquire_job_claim(claim_key)
@@ -177,40 +200,93 @@ class WebhookService:
                             delivery_id,
                         )
                         return {"action": "deduped", "runner_name": existing_runner}
-                    existing_inflight = self._find_inflight_runner_for_job(
-                        self.app_key, repo_name, org_name, job_id
-                    )
-                    if existing_inflight:
-                        _update_job_claim(claim_key, existing_inflight)
-                        logger.info(
-                            "Skipping duplicate queued webhook for job %s (inflight runner: %s), delivery_id: %s",
-                            job_id,
-                            existing_inflight,
-                            delivery_id,
+                    try:
+                        existing_inflight = self._find_inflight_runner_for_job(
+                            self.app_key, repo_name, org_name, job_id
                         )
-                        return {"action": "deduped", "runner_name": existing_inflight}
+                        if existing_inflight:
+                            _update_job_claim(claim_key, existing_inflight)
+                            logger.info(
+                                "Skipping duplicate queued webhook for job %s (inflight runner: %s), delivery_id: %s",
+                                job_id,
+                                existing_inflight,
+                                delivery_id,
+                            )
+                            return {"action": "deduped", "runner_name": existing_inflight}
+                        if self.pool_store.is_persistent:
+                            store_ok, store_claim_gen, store_runner = self.pool_store.try_acquire_job_claim(
+                                self.app_key,
+                                store_claim_scope,
+                                job_id,
+                                ttl_seconds=JOB_CLAIM_TTL_SECONDS,
+                            )
+                            if not store_ok:
+                                if store_runner:
+                                    _update_job_claim(claim_key, store_runner)
+                                else:
+                                    _release_job_claim(claim_key)
+                                logger.info(
+                                    "Skipping duplicate queued webhook for job %s (shared claim: %s), delivery_id: %s",
+                                    job_id,
+                                    store_runner,
+                                    delivery_id,
+                                )
+                                return {"action": "deduped", "runner_name": store_runner}
+                    except Exception:
+                        _release_job_claim(claim_key)
+                        raise
+                finalized = [False]
+
+                def _finalize_webhook_spawn(spawned_name):
+                    if finalized[0] or not spawned_name:
+                        return
+                    finalized[0] = True
+                    if claim_key is not None:
+                        _update_job_claim(claim_key, spawned_name)
+                    if store_claim_gen is not None and job_id is not None:
+                        self.pool_store.finalize_job_claim(
+                            self.app_key,
+                            store_claim_scope,
+                            job_id,
+                            spawned_name,
+                            expected_generation=store_claim_gen,
+                            ttl_seconds=STALE_PENDING_SECONDS,
+                        )
+
                 try:
+                    spawn_kwargs = {
+                        "delivery_id": delivery_id,
+                        "job_id": job_id,
+                        "run_id": run_id,
+                        "job_url": job_url,
+                    }
+                    if claim_key is not None or store_claim_gen is not None:
+                        spawn_kwargs["on_spawned"] = _finalize_webhook_spawn
                     instance_name = self._handle_queued_job(
                         template_name,
                         repo_name,
                         org_name,
-                        delivery_id=delivery_id,
-                        job_id=job_id,
-                        run_id=run_id,
-                        job_url=job_url,
+                        **spawn_kwargs,
                     )
                 except Exception:
                     if claim_key is not None:
                         _release_job_claim(claim_key)
+                    if store_claim_gen is not None and job_id is not None:
+                        self.pool_store.release_job_claim(
+                            self.app_key, store_claim_scope, job_id, expected_generation=store_claim_gen
+                        )
                     raise
                 if instance_name is None:
                     if claim_key is not None:
                         _release_job_claim(claim_key)
+                    if store_claim_gen is not None and job_id is not None:
+                        self.pool_store.release_job_claim(
+                            self.app_key, store_claim_scope, job_id, expected_generation=store_claim_gen
+                        )
                     if self.pool_store.is_persistent and (org_name or repo_name):
                         return {"action": "queued", "runner_name": None}
                     return {"action": "created", "runner_name": None}
-                if claim_key is not None:
-                    _update_job_claim(claim_key, instance_name)
+                _finalize_webhook_spawn(instance_name)
                 return {"action": "created", "runner_name": instance_name}
             logger.warning(
                 "No matching gcp- label prefix found for labels %s. Ignoring job. delivery_id: %s",
@@ -372,6 +448,7 @@ class WebhookService:
         job_url="",
         record_retry_on_exhaustion=True,
         request_budget_seconds=None,
+        on_spawned=None,
     ):
         """Spawn an ephemeral runner VM for a queued workflow job."""
         job_url = sanitize_github_job_url(job_url)
@@ -386,16 +463,25 @@ class WebhookService:
         active_gh = gh_client or self.github_client
         active_app_key = app_key or self.app_key
 
-        budget_limit = (
-            WEBHOOK_FAILOVER_BUDGET_SECONDS
-            if request_budget_seconds is None
-            else min(WEBHOOK_FAILOVER_BUDGET_SECONDS, max(0.1, float(request_budget_seconds)))
-        )
+        if wait_for_operation:
+            effective_ctx = (
+                nullcontext()
+                if request_budget_seconds is None
+                else request_deadline(
+                    min(WAIT_SPAWN_BUDGET_CAP_SECONDS, max(0.1, float(request_budget_seconds)))
+                )
+            )
+        else:
+            budget_limit = (
+                WEBHOOK_FAILOVER_BUDGET_SECONDS
+                if request_budget_seconds is None
+                else min(WEBHOOK_FAILOVER_BUDGET_SECONDS, max(0.1, float(request_budget_seconds)))
+            )
+            effective_ctx = request_deadline(budget_limit)
 
         if not self.pool_store.is_persistent:
-            ctx = nullcontext() if wait_for_operation else request_deadline(budget_limit)
-            with ctx:
-                return self._spawn_single_project(
+            with effective_ctx:
+                spawned = self._spawn_single_project(
                     template_name,
                     repo_name,
                     scope,
@@ -403,6 +489,9 @@ class WebhookService:
                     delivery_id=delivery_id,
                     wait_for_operation=wait_for_operation,
                 )
+            if spawned and on_spawned is not None:
+                on_spawned(spawned)
+            return spawned
 
         pools = self.pool_store.get_pools(include_archived=False)
         targets = select_targets(pools, template_name, include_cooled_down=False)
@@ -425,11 +514,10 @@ class WebhookService:
             return None
 
         analytics_events = []
-        budget_ctx = nullcontext() if wait_for_operation else request_deadline(budget_limit)
         created_result = None
 
         try:
-            with budget_ctx as deadline:
+            with effective_ctx as deadline:
                 attempted_any = False
                 for pool, zone in targets:
                     cooldown_secs, _ = get_cooldown_remaining(pool.project_id, zone)
@@ -549,6 +637,8 @@ class WebhookService:
 
             if created_result is not None:
                 pool, zone, created_name, runner_id = created_result
+                if on_spawned is not None and created_name:
+                    on_spawned(created_name)
                 op_name = getattr(self.gcloud_client, "last_operation_name", "")
                 op_status = getattr(self.gcloud_client, "last_operation_status", "")
                 needs_inflight = (not wait_for_operation) or (
@@ -639,7 +729,7 @@ class WebhookService:
             logger.error("Failed to spawn runner: %s, delivery_id: %s", str(e), delivery_id)
             raise
 
-    def reconcile_queued_jobs(self, force_sweep=False, max_duration_seconds=None):
+    def reconcile_queued_jobs(self, force_sweep=False, max_duration_seconds=None, interactive=False):
         """Reconcile inflight operations, queued retries, missed webhooks, and queue deficits."""
         global _last_nonpersistent_sweep_mono
         if not _reconcile_lock.acquire(blocking=False):
@@ -652,7 +742,7 @@ class WebhookService:
         )
         lease_owner = uuid.uuid4().hex
         lease_acquired = False
-        lease_gen = None
+        lease_state = {"gen": None, "last_renew_mono": 0.0, "lost": False}
         try:
             if not self.pool_store.is_persistent:
                 now_mono = time.monotonic()
@@ -663,7 +753,10 @@ class WebhookService:
                 ):
                     return []
                 created, clean = self._sweep_single_app_with_status(
-                    self.github_client, app_key=self.app_key, deadline=deadline
+                    self.github_client,
+                    app_key=self.app_key,
+                    deadline=deadline,
+                    nonblocking_spawns=interactive,
                 )
                 if clean:
                     _last_nonpersistent_sweep_mono = time.monotonic()
@@ -673,6 +766,33 @@ class WebhookService:
             if not lease_acquired:
                 logger.info("Reconcile lease currently held by another instance; skipping this tick")
                 return []
+            lease_state["gen"] = lease_gen
+            lease_state["last_renew_mono"] = time.monotonic()
+
+            def ensure_lease():
+                if lease_state["lost"]:
+                    return False
+                now_mono = time.monotonic()
+                if (now_mono - lease_state["last_renew_mono"]) < RECONCILE_LEASE_RENEW_INTERVAL_SECONDS:
+                    return True
+                try:
+                    ok, new_gen = self.pool_store.renew_reconcile_lease(
+                        lease_owner, expected_generation=lease_state["gen"]
+                    )
+                except Exception as e:
+                    logger.warning("Reconcile lease renewal failed (owner=%s): %s", lease_owner, e)
+                    lease_state["lost"] = True
+                    return False
+                if not ok:
+                    logger.warning(
+                        "Reconcile lease lost during renewal (owner=%s); aborting remaining work",
+                        lease_owner,
+                    )
+                    lease_state["lost"] = True
+                    return False
+                lease_state["gen"] = new_gen
+                lease_state["last_renew_mono"] = time.monotonic()
+                return True
 
             created = []
             now = time.time()
@@ -687,7 +807,18 @@ class WebhookService:
                 gh_clients = {cfg.key: build_github_client(cfg) for cfg in all_apps}
             default_gh = gh_clients.get(self.app_key) or next(iter(gh_clients.values()))
 
-            created.extend(self._process_pending_state(gh_clients, default_gh, now, deadline=deadline))
+            created.extend(
+                self._process_pending_state(
+                    gh_clients,
+                    default_gh,
+                    now,
+                    deadline=deadline,
+                    ensure_lease=ensure_lease,
+                    nonblocking_spawns=interactive,
+                )
+            )
+            if not ensure_lease():
+                return created
 
             pending_doc, _ = self.pool_store.load_pending()
             legacy_delivery_ts = float(pending_doc.get("last_delivery_check_ts") or 0.0)
@@ -698,12 +829,15 @@ class WebhookService:
             sweep_by_app = dict(pending_doc.get("last_full_sweep_by_app") or {})
 
             updated_delivery_watermarks = {}
+            truncated_delivery_cutoffs = {}
             updated_guid_attempts = {}
-            if deadline is None or time.monotonic() < deadline:
+            if (deadline is None or time.monotonic() < deadline) and ensure_lease():
                 for app_key, gh_client in gh_clients.items():
                     app_wm = float(delivery_watermarks.get(app_key, fallback_delivery_ts) or 0.0)
                     if (now - app_wm) < DELIVERY_CHECK_INTERVAL_SECONDS:
                         continue
+                    if not ensure_lease():
+                        break
                     if deadline is not None and time.monotonic() >= deadline:
                         logger.warning("Reconcile duration budget reached; deferring remaining delivery checks")
                         break
@@ -734,19 +868,31 @@ class WebhookService:
                             redelivered = gh_client.redeliver_failed_webhooks(since, app_attempted)
                         if redelivered:
                             logger.info("Reconcile redelivered %d webhook(s) for app %s", len(redelivered), app_key)
-                        raw_cutoff = getattr(gh_client, "last_delivery_cutoff", None)
-                        updated_delivery_watermarks[app_key] = (
-                            float(raw_cutoff)
-                            if isinstance(raw_cutoff, (int, float)) and not isinstance(raw_cutoff, bool)
-                            else (now - DELIVERY_CUTOFF_SECONDS)
-                        )
+                        raw_cutoff = getattr(gh_client, "last_delivery_cutoff", _UNSET)
+                        if isinstance(raw_cutoff, (int, float)) and not isinstance(raw_cutoff, bool):
+                            updated_delivery_watermarks[app_key] = float(raw_cutoff)
+                        elif raw_cutoff is None:
+                            logger.warning(
+                                "Holding webhook delivery watermark for app %s due to truncated delivery scan; "
+                                "forcing full sweep",
+                                app_key,
+                            )
+                            post_cutoff = getattr(gh_client, "last_delivery_post_sweep_cutoff", None)
+                            truncated_delivery_cutoffs[app_key] = (
+                                float(post_cutoff)
+                                if isinstance(post_cutoff, (int, float)) and not isinstance(post_cutoff, bool)
+                                else (now - DELIVERY_CUTOFF_SECONDS)
+                            )
+                        else:
+                            updated_delivery_watermarks[app_key] = now - DELIVERY_CUTOFF_SECONDS
+                    except Exception as e:
+                        logger.warning("Reconcile webhook delivery check failed for app %s: %s", app_key, e)
+                    finally:
                         changed = {
                             g: cnt for g, cnt in app_guid_counts.items() if cnt > before_counts.get(g, 0)
                         }
                         if changed:
                             updated_guid_attempts[app_key] = changed
-                    except Exception as e:
-                        logger.warning("Reconcile webhook delivery check failed for app %s: %s", app_key, e)
 
             if updated_delivery_watermarks or updated_guid_attempts:
                 all_app_keys = set(gh_clients.keys())
@@ -793,17 +939,27 @@ class WebhookService:
 
             swept_apps_clean = []
             fallback_sweep_ts = 0.0 if sweep_by_app else legacy_last_sweep_ts
-            if deadline is None or time.monotonic() < deadline:
+            if (deadline is None or time.monotonic() < deadline) and ensure_lease():
                 for app_key, gh_client in gh_clients.items():
                     app_last_sweep = float(sweep_by_app.get(app_key, fallback_sweep_ts) or 0.0)
-                    if not force_sweep and (now - app_last_sweep) < FULL_SWEEP_INTERVAL_SECONDS:
+                    if (
+                        not force_sweep
+                        and app_key not in truncated_delivery_cutoffs
+                        and (now - app_last_sweep) < FULL_SWEEP_INTERVAL_SECONDS
+                    ):
                         continue
+                    if not ensure_lease():
+                        break
                     if deadline is not None and time.monotonic() >= deadline:
                         logger.warning("Reconcile duration budget reached; deferring remaining sweeps")
                         break
                     try:
                         app_created, clean = self._sweep_single_app_with_status(
-                            gh_client, app_key=app_key, deadline=deadline
+                            gh_client,
+                            app_key=app_key,
+                            deadline=deadline,
+                            ensure_lease=ensure_lease,
+                            nonblocking_spawns=interactive,
                         )
                         created.extend(app_created)
                         if clean:
@@ -813,29 +969,47 @@ class WebhookService:
 
             if swept_apps_clean:
                 all_app_keys = set(gh_clients.keys())
+                post_sweep_watermarks = {
+                    ak: truncated_delivery_cutoffs[ak]
+                    for ak in swept_apps_clean
+                    if ak in truncated_delivery_cutoffs
+                }
 
                 def _record_clean_sweeps(doc):
                     per_app = dict(doc.get("last_full_sweep_by_app") or {})
                     for ak in swept_apps_clean:
-                        per_app[ak] = now
+                        per_app[ak] = max(float(per_app.get(ak) or 0.0), now)
                     doc["last_full_sweep_by_app"] = per_app
                     if all_app_keys and all(
                         (now - float(per_app.get(ak, 0.0) or 0.0)) < FULL_SWEEP_INTERVAL_SECONDS
                         for ak in all_app_keys
                     ):
-                        doc["last_full_sweep_ts"] = now
+                        doc["last_full_sweep_ts"] = max(float(doc.get("last_full_sweep_ts") or 0.0), now)
+                    if post_sweep_watermarks:
+                        wm_map = dict(doc.get("delivery_watermarks") or {})
+                        legacy_ts = float(doc.get("last_delivery_check_ts") or 0.0)
+                        if not wm_map and legacy_ts > 0.0:
+                            for ak in all_app_keys:
+                                wm_map[ak] = legacy_ts
+                        for ak, wm in post_sweep_watermarks.items():
+                            wm_map[ak] = max(float(wm_map.get(ak) or 0.0), float(wm))
+                        doc["delivery_watermarks"] = wm_map
+                        if all_app_keys and all(ak in wm_map for ak in all_app_keys):
+                            doc["last_delivery_check_ts"] = min(float(wm_map[ak] or 0.0) for ak in all_app_keys)
 
                 self.pool_store.mutate_pending(_record_clean_sweeps)
 
             return created
         finally:
-            if lease_acquired:
-                self.pool_store.release_reconcile_lease(lease_owner, expected_generation=lease_gen)
+            if lease_acquired and not lease_state["lost"]:
+                self.pool_store.release_reconcile_lease(lease_owner, expected_generation=lease_state["gen"])
             _reconcile_lock.release()
             try:
                 if (
                     lease_acquired
-                    and deadline is None
+                    and not lease_state["lost"]
+                    and not interactive
+                    and (deadline is None or time.monotonic() < deadline)
                     and self.pool_store.is_persistent
                     and self.pool_store.is_analytics_enabled()
                 ):
@@ -843,7 +1017,9 @@ class WebhookService:
             except Exception as e:
                 logger.warning("Analytics prune failed: %s", e)
 
-    def _process_pending_state(self, gh_clients, default_gh, now, deadline=None):
+    def _process_pending_state(
+        self, gh_clients, default_gh, now, deadline=None, ensure_lease=None, nonblocking_spawns=False
+    ):
         """Check inflight GCE operations and retry queued jobs from pending.json."""
         pending_doc, _ = self.pool_store.load_pending()
         inflight = list(pending_doc.get("inflight_ops") or [])
@@ -854,6 +1030,8 @@ class WebhookService:
         resolved_op_keys = set()
         new_retries = []
         for op in inflight:
+            if ensure_lease is not None and not ensure_lease():
+                break
             if deadline is not None and time.monotonic() >= deadline:
                 logger.warning("Reconcile duration budget reached while checking inflight ops")
                 break
@@ -883,7 +1061,21 @@ class WebhookService:
             if status_info["error"] is None:
                 continue
 
-            # Definitively failed asynchronously on GCE: apply cooldown, clean up JIT, and re-queue if still queued.
+            # Definitively failed asynchronously on GCE: release failed claim, apply cooldown, clean up JIT, and re-queue.
+            if op.get("job_id") is not None:
+                op_app_key = op.get("app_key") or "default"
+                op_scope = op.get("repo") or op.get("org") or "global"
+                _release_job_claim_if_runner(
+                    _job_claim_key(op_app_key, op.get("repo"), op.get("org"), op["job_id"]),
+                    op.get("instance_name"),
+                )
+                if self.pool_store.is_persistent:
+                    self.pool_store.release_job_claim(
+                        op_app_key,
+                        op_scope,
+                        op["job_id"],
+                        expected_runner_name=op.get("instance_name"),
+                    )
             self._record_cooldown_if_capacity_error(status_info["error"], op["project_id"], op["zone"])
             op_error = status_info["error"]
             self._emit_analytics(
@@ -950,17 +1142,56 @@ class WebhookService:
                 except Exception as e:
                     logger.warning("Reconcile job status check failed for %s: %s", item.get("job_id"), e)
                     return False, None
+
+            item_job_id = item.get("job_id")
+            item_app_key = item.get("app_key") or "default"
+            item_scope = item.get("repo") or item.get("org") or "global"
+            claim_gen = None
+            if self.pool_store.is_persistent and item_job_id is not None:
+                try:
+                    claim_ok, claim_gen, claim_runner = self.pool_store.try_acquire_job_claim(
+                        item_app_key, item_scope, item_job_id, ttl_seconds=JOB_CLAIM_TTL_SECONDS
+                    )
+                except Exception as e:
+                    logger.warning("Reconcile job claim check failed for %s: %s", item_job_id, e)
+                    return False, None
+                if not claim_ok:
+                    logger.info(
+                        "Reconcile retry skipping job %s (already claimed/spawned: %s)",
+                        item_job_id,
+                        claim_runner,
+                    )
+                    return bool(claim_runner), None
+
+            finalized_retry = [False]
+
+            def _finalize_retry_spawn(spawned_name):
+                if finalized_retry[0] or not spawned_name:
+                    return
+                finalized_retry[0] = True
+                if claim_gen is not None and item_job_id is not None:
+                    self.pool_store.finalize_job_claim(
+                        item_app_key,
+                        item_scope,
+                        item_job_id,
+                        spawned_name,
+                        expected_generation=claim_gen,
+                        ttl_seconds=STALE_PENDING_SECONDS,
+                    )
+
             try:
                 call_kwargs = {
                     "delivery_id": "reconcile-retry",
-                    "wait_for_operation": (deadline is None),
-                    "job_id": item.get("job_id"),
+                    "wait_for_operation": _should_wait_for_operation(deadline, nonblocking_spawns=nonblocking_spawns),
+                    "job_id": item_job_id,
                     "run_id": item.get("run_id"),
                     "job_url": item.get("job_url", ""),
                     "gh_client": gh_client,
-                    "app_key": item.get("app_key", "default"),
+                    "app_key": item_app_key,
                     "record_retry_on_exhaustion": False,
                 }
+                if claim_gen is not None and item_job_id is not None:
+                    call_kwargs["on_spawned"] = _finalize_retry_spawn
                 if deadline is not None:
                     call_kwargs["request_budget_seconds"] = max(0.1, deadline - time.monotonic())
                 name = self._handle_queued_job(
@@ -970,13 +1201,24 @@ class WebhookService:
                     **call_kwargs,
                 )
                 if name:
+                    _finalize_retry_spawn(name)
                     return True, name
+                if claim_gen is not None and item_job_id is not None:
+                    self.pool_store.release_job_claim(
+                        item_app_key, item_scope, item_job_id, expected_generation=claim_gen
+                    )
                 return False, None
             except Exception as e:
+                if claim_gen is not None and item_job_id is not None:
+                    self.pool_store.release_job_claim(
+                        item_app_key, item_scope, item_job_id, expected_generation=claim_gen
+                    )
                 logger.error("Reconcile retry failed for %s: %s", item.get("repo"), e)
                 return False, None
 
         for item in retries:
+            if ensure_lease is not None and not ensure_lease():
+                break
             if deadline is not None and time.monotonic() >= deadline:
                 logger.warning("Reconcile duration budget reached while retrying queued jobs")
                 break
@@ -987,7 +1229,9 @@ class WebhookService:
                 resolved_retry_keys.add(_retry_identity(item))
 
         for idx, item in enumerate(new_retries):
-            if deadline is not None and time.monotonic() >= deadline:
+            if (ensure_lease is not None and not ensure_lease()) or (
+                deadline is not None and time.monotonic() >= deadline
+            ):
                 added_retries.extend(new_retries[idx:])
                 break
             done, spawned = _process_retry_item(item)
@@ -1026,8 +1270,12 @@ class WebhookService:
         created, _ = self._sweep_single_app_with_status(gh_client, app_key=app_key, deadline=deadline)
         return created
 
-    def _sweep_single_app_with_status(self, gh_client, app_key="default", deadline=None):
+    def _sweep_single_app_with_status(
+        self, gh_client, app_key="default", deadline=None, ensure_lease=None, nonblocking_spawns=False
+    ):
         """Run full queued-job deficit sweep and return (created_names, completed_cleanly)."""
+        if ensure_lease is not None and not ensure_lease():
+            return [], False
         if deadline is not None and time.monotonic() >= deadline:
             return [], False
         snapshot = self._get_jobs_snapshot(gh_client)
@@ -1050,6 +1298,8 @@ class WebhookService:
         if not by_template:
             return [], True
 
+        if ensure_lease is not None and not ensure_lease():
+            return [], False
         if deadline is not None and time.monotonic() >= deadline:
             return [], False
         booting_counts, running_counts, visible_names, had_list_error = self._get_vm_status_counts_detailed(
@@ -1062,6 +1312,7 @@ class WebhookService:
             )
             return [], False
 
+        counted_runner_names = set(visible_names)
         if self.pool_store.is_persistent:
             try:
                 pending_doc, _ = self.pool_store.load_pending()
@@ -1083,6 +1334,8 @@ class WebhookService:
                 inst_name = op.get("instance_name")
                 if inst_name and inst_name in visible_names:
                     continue
+                if inst_name:
+                    counted_runner_names.add(inst_name)
                 op_tpl = op.get("template_name")
                 if op_tpl:
                     booting_counts[sanitize_label_value(op_tpl)] += 1
@@ -1093,22 +1346,69 @@ class WebhookService:
             unmatched_vms = booting_counts.get(norm_template, 0) + max(
                 0, running_counts.get(norm_template, 0) - in_progress_counts.get(norm_template, 0)
             )
-            deficit = len(template_entries) - unmatched_vms
-            for raw_template, job in template_entries[: max(0, deficit)]:
+            remaining_deficit = len(template_entries) - unmatched_vms
+            if remaining_deficit <= 0:
+                continue
+            for raw_template, job in template_entries:
+                if remaining_deficit <= 0:
+                    break
+                if ensure_lease is not None and not ensure_lease():
+                    return created, False
                 if deadline is not None and time.monotonic() >= deadline:
                     logger.warning("Reconcile sweep duration budget reached for app %s", app_key)
                     return created, False
+                job_id = job.get("job_id")
+                job_scope = job.get("repo") or job.get("org") or "global"
+                claim_gen = None
+                if self.pool_store.is_persistent and job_id is not None:
+                    try:
+                        claim_ok, claim_gen, claim_runner = self.pool_store.try_acquire_job_claim(
+                            app_key, job_scope, job_id, ttl_seconds=JOB_CLAIM_TTL_SECONDS
+                        )
+                    except Exception as e:
+                        had_spawn_error = True
+                        logger.warning("Reconcile sweep job claim check failed for %s: %s", job_id, e)
+                        continue
+                    if not claim_ok:
+                        if not claim_runner or claim_runner not in counted_runner_names:
+                            remaining_deficit -= 1
+                        logger.info(
+                            "Reconcile sweep skipping job %s (already claimed/spawned: %s)",
+                            job_id,
+                            claim_runner,
+                        )
+                        continue
+                remaining_deficit -= 1
+                finalized_sweep = [False]
+
+                def _finalize_sweep_spawn(spawned_name):
+                    if finalized_sweep[0] or not spawned_name:
+                        return
+                    finalized_sweep[0] = True
+                    if claim_gen is not None and job_id is not None:
+                        self.pool_store.finalize_job_claim(
+                            app_key,
+                            job_scope,
+                            job_id,
+                            spawned_name,
+                            expected_generation=claim_gen,
+                            ttl_seconds=STALE_PENDING_SECONDS,
+                        )
+
                 try:
+                    wait_op = _should_wait_for_operation(deadline, nonblocking_spawns=nonblocking_spawns)
                     if self.pool_store.is_persistent:
                         call_kwargs = {
                             "delivery_id": "reconcile",
-                            "wait_for_operation": (deadline is None),
-                            "job_id": job.get("job_id"),
+                            "wait_for_operation": wait_op,
+                            "job_id": job_id,
                             "run_id": job.get("run_id"),
                             "job_url": job.get("job_url", ""),
                             "gh_client": gh_client,
                             "app_key": app_key,
                         }
+                        if claim_gen is not None and job_id is not None:
+                            call_kwargs["on_spawned"] = _finalize_sweep_spawn
                         if deadline is not None:
                             call_kwargs["request_budget_seconds"] = max(0.1, deadline - time.monotonic())
                         name = self._handle_queued_job(
@@ -1120,7 +1420,7 @@ class WebhookService:
                     else:
                         call_kwargs = {
                             "delivery_id": "reconcile",
-                            "wait_for_operation": (deadline is None),
+                            "wait_for_operation": wait_op,
                         }
                         if deadline is not None:
                             call_kwargs["request_budget_seconds"] = max(0.1, deadline - time.monotonic())
@@ -1131,8 +1431,17 @@ class WebhookService:
                             **call_kwargs,
                         )
                     if name:
+                        _finalize_sweep_spawn(name)
                         created.append(name)
+                    elif claim_gen is not None and job_id is not None:
+                        self.pool_store.release_job_claim(
+                            app_key, job_scope, job_id, expected_generation=claim_gen
+                        )
                 except Exception as e:
+                    if claim_gen is not None and job_id is not None:
+                        self.pool_store.release_job_claim(
+                            app_key, job_scope, job_id, expected_generation=claim_gen
+                        )
                     had_spawn_error = True
                     logger.error("Reconcile: failed to create runner for %s: %s", job["repo"], e)
         return created, (not had_spawn_error)

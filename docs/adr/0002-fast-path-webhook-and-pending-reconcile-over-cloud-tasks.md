@@ -19,7 +19,8 @@ GitHub enforces a 10-second webhook response timeout and does not automatically 
 ## Consequences
 
 - `pending.json` stores only operation/job metadata, per-app sweep/delivery watermarks, and bounded redelivery attempt counts — never plaintext `encoded_jit_config`.
-- Cross-instance mutual exclusion across `max_instance_count > 1` Cloud Run containers uses a separate GCS `reconcile_lease.json` object with `ifGenerationMatch` CAS and TTL expiry so lease writes never contend with `pending.json`.
-- Cloud Scheduler invokes `POST /reconcile` with a dedicated least-privilege OIDC service account verified by signature, audience, `iss`, `email`, and `email_verified`.
+- Cross-instance mutual exclusion across `max_instance_count > 1` Cloud Run containers uses a separate GCS `reconcile_lease.json` object with `ifGenerationMatch` CAS, 60s heartbeat renewal, and TTL expiry (inside a 150s scheduled `/reconcile` budget), plus per-job `claims/*.json` CAS objects (1-day GCS lifecycle TTL) so neither leases nor job deduplication contend with `pending.json`.
+- Cloud Scheduler invokes `POST /reconcile` strictly with a dedicated least-privilege OIDC service account verified by signature, audience, `iss`, `email`, and `email_verified`.
+- Webhook delivery scans clamp `last_delivery_cutoff` to the earliest transient `POST /attempts` failure timestamp (bounded by a 30-minute max hold) and, on `MAX_DELIVERY_PAGES` truncation, hold the watermark until an immediate fallback queued-job sweep completes cleanly so neither failed deliveries are skipped nor bursty apps livelock.
 - While an inflight GCE operation remains `PENDING` or `RUNNING` (including after a `/wait` timeout), `/reconcile` keeps it tracked in `inflight_ops` and counts it toward booting capacity instead of deleting the JIT registration or double-spawning.
 - When all worker pools are exhausted simultaneously, retry latency is up to 1 minute (one Cloud Scheduler tick).

@@ -412,13 +412,12 @@ class TestReconcileOidcAuth:
     ):
         monkeypatch.setenv('RECONCILE_OIDC_EMAIL', 'github-runner-scheduler@example-proj.iam.gserviceaccount.com')
         monkeypatch.setenv('RECONCILE_OIDC_AUDIENCE', 'https://runner.example.com/reconcile')
-        monkeypatch.delenv('RECONCILE_TOKEN', raising=False)
         mock_ws_cls.return_value.reconcile_queued_jobs.return_value = ['gcp-runner-1']
 
         # Missing Authorization header -> 403
         assert client.post('/reconcile').status_code == 403
 
-        # Valid OIDC JWT matching email, email_verified, iss, and audience -> 200
+        # Valid OIDC JWT matching email, email_verified, iss, and audience -> 200 with bounded 150s budget
         mock_verify_oidc.return_value = {
             'iss': 'https://accounts.google.com',
             'email': 'github-runner-scheduler@example-proj.iam.gserviceaccount.com',
@@ -428,6 +427,16 @@ class TestReconcileOidcAuth:
         assert r_ok.status_code == 200
         assert r_ok.json == {'status': 'ok', 'created': ['gcp-runner-1']}
         assert mock_verify_oidc.call_args.kwargs['audience'] == 'https://runner.example.com/reconcile'
+        mock_ws_cls.return_value.reconcile_queued_jobs.assert_called_with(
+            force_sweep=False, max_duration_seconds=150.0
+        )
+
+        # force_sweep query param propagates alongside the 150s budget
+        r_force = client.post('/reconcile?force_sweep=1', headers={'Authorization': 'Bearer valid-jwt'})
+        assert r_force.status_code == 200
+        mock_ws_cls.return_value.reconcile_queued_jobs.assert_called_with(
+            force_sweep=True, max_duration_seconds=150.0
+        )
 
         # Wrong email -> 403
         mock_verify_oidc.return_value = {
@@ -459,20 +468,21 @@ class TestReconcileOidcAuth:
 
     @patch('app.routes.webhook.WebhookService')
     @patch('app.routes.webhook.id_token.verify_oauth2_token')
-    def test_reconcile_partial_oidc_fails_closed_and_token_fallback_works(
+    def test_reconcile_partial_oidc_fails_closed_and_rejects_legacy_token(
         self, mock_verify_oidc, mock_ws_cls, client, monkeypatch
     ):
         mock_ws_cls.return_value.reconcile_queued_jobs.return_value = []
         # Partial OIDC config (email set, audience unset) fails closed without calling verify_oauth2_token.
         monkeypatch.setenv('RECONCILE_OIDC_EMAIL', 'github-runner-scheduler@example-proj.iam.gserviceaccount.com')
         monkeypatch.delenv('RECONCILE_OIDC_AUDIENCE', raising=False)
-        monkeypatch.setenv('RECONCILE_TOKEN', 'fallback-secret-token')
+        monkeypatch.setenv('RECONCILE_TOKEN', 'legacy-secret-token')
 
         assert client.post('/reconcile', headers={'Authorization': 'Bearer some-jwt'}).status_code == 403
         mock_verify_oidc.assert_not_called()
 
-        # Explicit X-Reconcile-Token fallback succeeds when configured; non-ASCII returns 403 cleanly.
-        r_tok = client.post('/reconcile', headers={'X-Reconcile-Token': 'fallback-secret-token'})
-        assert r_tok.status_code == 200
-        assert client.post('/reconcile', headers={'X-Reconcile-Token': 'wrong-token'}).status_code == 403
+        # Legacy X-Reconcile-Token is completely removed and always returns 403 even if env var is set.
+        assert client.post('/reconcile', headers={'X-Reconcile-Token': 'legacy-secret-token'}).status_code == 403
+
+        monkeypatch.setenv('RECONCILE_OIDC_AUDIENCE', 'https://runner.example.com/reconcile')
+        assert client.post('/reconcile', headers={'X-Reconcile-Token': 'legacy-secret-token'}).status_code == 403
         assert client.post('/reconcile', headers={'X-Reconcile-Token': 'caf\xe9'}).status_code == 403

@@ -25,7 +25,6 @@ locals {
     var.admin_password_secret,
     var.setup_password_secret,
     var.secret_key_secret,
-    var.reconcile_token_secret,
     var.github_apps_secret,
   ]))
 }

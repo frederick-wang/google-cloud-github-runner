@@ -90,50 +90,50 @@ _VALID_OIDC_ISSUERS = frozenset({"https://accounts.google.com", "accounts.google
 
 
 def _verify_reconcile_request():
-    """Authorize POST /reconcile via Cloud Scheduler OIDC JWT or optional X-Reconcile-Token fallback."""
+    """Authorize POST /reconcile strictly via verified Cloud Scheduler OIDC Bearer JWT."""
     expected_email = (os.environ.get("RECONCILE_OIDC_EMAIL") or "").strip()
     expected_audience = (os.environ.get("RECONCILE_OIDC_AUDIENCE") or "").strip()
-    expected_token = (os.environ.get("RECONCILE_TOKEN") or "").strip()
 
     if bool(expected_email) != bool(expected_audience):
         logger.error(
             "Partial OIDC reconcile configuration: both RECONCILE_OIDC_EMAIL and RECONCILE_OIDC_AUDIENCE must be set"
         )
-    elif expected_email and expected_audience:
-        auth_header = request.headers.get("Authorization", "")
-        if auth_header.startswith("Bearer "):
-            bearer_token = auth_header[7:].strip()
-            if bearer_token:
-                try:
-                    with requests.Session() as oidc_session:
-                        claims = id_token.verify_oauth2_token(
-                            bearer_token,
-                            google_auth_requests.Request(session=oidc_session),
-                            audience=expected_audience,
-                        )
-                    issuer = claims.get("iss")
-                    email = claims.get("email")
-                    email_verified = claims.get("email_verified")
-                    if (
-                        issuer in _VALID_OIDC_ISSUERS
-                        and email_verified is True
-                        and isinstance(email, str)
-                        and secrets.compare_digest(email.encode("utf-8"), expected_email.encode("utf-8"))
-                    ):
-                        return True
-                    logger.warning(
-                        "Rejected /reconcile OIDC token (iss=%r, email=%r, verified=%r)",
-                        issuer,
-                        email,
-                        email_verified,
-                    )
-                except Exception as e:
-                    logger.warning("Rejected invalid /reconcile OIDC token: %s", e)
+        return False
+    if not expected_email or not expected_audience:
+        return False
 
-    if expected_token:
-        provided = request.headers.get("X-Reconcile-Token", "")
-        if provided and secrets.compare_digest(provided.encode("utf-8"), expected_token.encode("utf-8")):
+    auth_header = request.headers.get("Authorization", "")
+    if not auth_header.startswith("Bearer "):
+        return False
+    bearer_token = auth_header[7:].strip()
+    if not bearer_token:
+        return False
+
+    try:
+        with requests.Session() as oidc_session:
+            claims = id_token.verify_oauth2_token(
+                bearer_token,
+                google_auth_requests.Request(session=oidc_session),
+                audience=expected_audience,
+            )
+        issuer = claims.get("iss")
+        email = claims.get("email")
+        email_verified = claims.get("email_verified")
+        if (
+            issuer in _VALID_OIDC_ISSUERS
+            and email_verified is True
+            and isinstance(email, str)
+            and secrets.compare_digest(email.encode("utf-8"), expected_email.encode("utf-8"))
+        ):
             return True
+        logger.warning(
+            "Rejected /reconcile OIDC token (iss=%r, email=%r, verified=%r)",
+            issuer,
+            email,
+            email_verified,
+        )
+    except Exception as e:
+        logger.warning("Rejected invalid /reconcile OIDC token: %s", e)
 
     return False
 
@@ -146,7 +146,7 @@ def reconcile():
     force_sweep = request.args.get("force_sweep", "").lower() in ("1", "true", "yes")
     try:
         service = WebhookService()
-        created = service.reconcile_queued_jobs(force_sweep=force_sweep)
+        created = service.reconcile_queued_jobs(force_sweep=force_sweep, max_duration_seconds=150.0)
         logger.info("Reconcile created %d runner(s): %s", len(created), created)
         return jsonify({"status": "ok", "created": created}), 200
     except Exception as e:

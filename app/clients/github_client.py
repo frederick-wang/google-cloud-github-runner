@@ -19,6 +19,7 @@ DEFAULT_RUNNER_GROUP_ID = 1  # GitHub's built-in "Default" runner group
 TOKEN_REFRESH_MARGIN = 300  # refresh 5 minutes before expiry
 DEFAULT_TOKEN_TTL = 3300  # 55 minutes when expires_at is absent
 DELIVERY_CUTOFF_SECONDS = 20.0
+MAX_DELIVERY_HOLD_SECONDS = 1800.0
 MAX_DELIVERY_PAGES = 10
 MAX_REDELIVERY_ATTEMPTS = 2
 MAX_TRACKED_REDELIVERIES = 2048
@@ -82,6 +83,8 @@ class GitHubClient:
         self.runner_group = (raw_group or "").strip()
         self._runner_group_ids = {}
         self.last_delivery_cutoff = None
+        self.last_delivery_truncated = False
+        self.last_delivery_post_sweep_cutoff = None
 
         if not all([self.app_id, self.installation_id]) or not (self.private_key_path or self.private_key):
             logger.warning("GitHub App configuration missing.")
@@ -368,6 +371,8 @@ class GitHubClient:
         now_ts = float(now if now is not None else datetime.now(timezone.utc).timestamp())
         cutoff = now_ts - DELIVERY_CUTOFF_SECONDS
         self.last_delivery_cutoff = None
+        self.last_delivery_truncated = False
+        self.last_delivery_post_sweep_cutoff = None
 
         headers = self._app_jwt_headers()
         app_scope = str(self.app_id or self.app_key)
@@ -376,6 +381,8 @@ class GitHubClient:
         redelivered = []
         succeeded_guids = set()
         tick_attempted_guids = set()
+        earliest_failed_retry_ts = None
+        truncated = False
 
         for page_idx in range(MAX_DELIVERY_PAGES):
             response = requests.get(
@@ -449,9 +456,20 @@ class GitHubClient:
                     resp_code = getattr(resp_obj, "status_code", None)
                     if resp_code in (401, 403, 429):
                         raise
+                    if resp_code is None or resp_code == 408 or resp_code >= 500:
+                        earliest_failed_retry_ts = (
+                            delivered_at
+                            if earliest_failed_retry_ts is None
+                            else min(earliest_failed_retry_ts, delivered_at)
+                        )
                     logger.warning("Failed to redeliver webhook delivery %s: %s", delivery_id, e)
                     continue
                 except requests.RequestException as e:
+                    earliest_failed_retry_ts = (
+                        delivered_at
+                        if earliest_failed_retry_ts is None
+                        else min(earliest_failed_retry_ts, delivered_at)
+                    )
                     logger.warning("Failed to redeliver webhook delivery %s: %s", delivery_id, e)
                     continue
 
@@ -492,15 +510,27 @@ class GitHubClient:
             if not isinstance(next_url, str) or not next_url.startswith("https://api.github.com/"):
                 break
             if page_idx == MAX_DELIVERY_PAGES - 1:
+                truncated = True
                 logger.warning(
-                    "Webhook delivery pagination hit MAX_DELIVERY_PAGES=%d; older deliveries may be skipped",
+                    "Webhook delivery pagination hit MAX_DELIVERY_PAGES=%d; holding delivery watermark",
                     MAX_DELIVERY_PAGES,
                 )
                 break
             url = next_url
             params = None
 
-        self.last_delivery_cutoff = cutoff
+        if earliest_failed_retry_ts is not None:
+            bounded_fail_ts = max(now_ts - MAX_DELIVERY_HOLD_SECONDS, earliest_failed_retry_ts)
+            effective_cutoff = min(cutoff, bounded_fail_ts)
+        else:
+            effective_cutoff = cutoff
+
+        self.last_delivery_truncated = bool(truncated)
+        self.last_delivery_post_sweep_cutoff = effective_cutoff
+        if truncated:
+            self.last_delivery_cutoff = None
+        else:
+            self.last_delivery_cutoff = effective_cutoff
         return redelivered
 
     def delete_runner(self, runner_id, org_name=None, repo_name=None, delivery_id=None):

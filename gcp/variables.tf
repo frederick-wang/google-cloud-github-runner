@@ -89,15 +89,8 @@ variable "secret_key_secret" {
   nullable    = false
 }
 
-variable "reconcile_token_secret" {
-  description = "Optional pre-populated Secret Manager secret ID mounted as transitional RECONCILE_TOKEN fallback"
-  type        = string
-  default     = ""
-  nullable    = false
-}
-
 variable "github_apps_secret" {
-  description = "Optional pre-populated Secret Manager secret ID passed via GITHUB_APPS_SECRET for multi-app hot-reload"
+  description = "Optional pre-populated Secret Manager secret ID mounted as GITHUB_APPS_JSON and passed via GITHUB_APPS_SECRET for multi-app hot-reload"
   type        = string
   default     = ""
   nullable    = false
@@ -154,7 +147,7 @@ variable "github_runners_manager_min_instance_count" {
 variable "github_runners_manager_max_instance_count" {
   description = "GitHub Actions Runners manager app maximum instance count (Max. number of Cloud Run instances)"
   type        = number
-  default     = 1
+  default     = 2
 
   validation {
     condition     = var.github_runners_manager_max_instance_count >= var.github_runners_manager_min_instance_count

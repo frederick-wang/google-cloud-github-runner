@@ -86,9 +86,9 @@ module "cloud_run_github_runners_manager" {
             version = "latest"
           }
         } : {},
-        var.reconcile_token_secret != "" ? {
-          RECONCILE_TOKEN = {
-            secret  = var.reconcile_token_secret
+        var.github_apps_secret != "" ? {
+          GITHUB_APPS_JSON = {
+            secret  = var.github_apps_secret
             version = "latest"
           }
         } : {},
