@@ -24,6 +24,7 @@ CONFIG_CACHE_TTL = 10.0
 DEFAULT_COOLDOWN_SECONDS = 90.0
 RECONCILE_LEASE_OBJECT = "reconcile_lease.json"
 RECONCILE_LEASE_TTL_SECONDS = 210.0
+JOB_CLAIMS_PREFIX = "claims"
 
 _POOL_KEY_RE = re.compile(r"^[a-z0-9]{1,12}$")
 _PROJECT_ID_RE = re.compile(r"^[a-z][a-z0-9-]{4,28}[a-z0-9]$")
@@ -256,19 +257,32 @@ class PoolStore:
         with self._cache_lock:
             self._config_cache.pop(self._cache_key(), None)
 
+    def _local_dir(self):
+        if self.local_path.endswith(".json"):
+            return os.path.dirname(self.local_path) or "."
+        return self.local_path
+
     def _local_files(self):
         if self.local_path.endswith(".json"):
             pools_file = self.local_path
-            pending_file = os.path.join(os.path.dirname(self.local_path) or ".", "pending.json")
+            pending_file = os.path.join(self._local_dir(), "pending.json")
         else:
             pools_file = os.path.join(self.local_path, "pools.json")
             pending_file = os.path.join(self.local_path, "pending.json")
         return pools_file, pending_file
 
     def _local_lease_file(self):
-        if self.local_path.endswith(".json"):
-            return os.path.join(os.path.dirname(self.local_path) or ".", RECONCILE_LEASE_OBJECT)
-        return os.path.join(self.local_path, RECONCILE_LEASE_OBJECT)
+        return os.path.join(self._local_dir(), RECONCILE_LEASE_OBJECT)
+
+    @staticmethod
+    def _claim_object_name(app_key, scope, job_id):
+        safe_app = sanitize_label_value(app_key or "default")
+        safe_scope = sanitize_label_value(scope or "global")
+        safe_job = sanitize_label_value(str(job_id))
+        return f"{JOB_CLAIMS_PREFIX}/{safe_app}-{safe_scope}-{safe_job}.json"
+
+    def _local_claim_file(self, object_name):
+        return os.path.join(self._local_dir(), object_name)
 
     def _default_config_doc(self):
         project_id = os.environ.get("GOOGLE_CLOUD_PROJECT") or ""
@@ -561,6 +575,31 @@ class PoolStore:
         except PoolStoreConflictError:
             return False, None
 
+    def renew_reconcile_lease(self, owner_id, expected_generation, ttl_seconds=RECONCILE_LEASE_TTL_SECONDS, now=None):
+        """Extend an active reconcile lease in-place via CAS; return (True, new_gen) or (False, None)."""
+        if not self.is_persistent:
+            return True, "0"
+        if expected_generation is None:
+            return False, None
+        now_ts = float(now if now is not None else time.time())
+        payload = {
+            "owner": owner_id,
+            "acquired_at": now_ts,
+            "expires_at": now_ts + float(ttl_seconds),
+        }
+        try:
+            if self.bucket:
+                new_gen = self._gcs_write_json(
+                    RECONCILE_LEASE_OBJECT, payload, expected_generation=expected_generation
+                )
+            else:
+                new_gen = self._local_write_json(
+                    self._local_lease_file(), payload, expected_generation=expected_generation
+                )
+            return True, new_gen
+        except PoolStoreConflictError:
+            return False, None
+
     def release_reconcile_lease(self, owner_id, expected_generation):
         """Release a previously acquired reconcile lease if this owner still holds expected_generation."""
         if not self.is_persistent or expected_generation is None:
@@ -575,3 +614,113 @@ class PoolStore:
             logger.info("Reconcile lease generation already changed before release (owner=%s)", owner_id)
         except Exception as e:
             logger.warning("Failed to release reconcile lease (owner=%s): %s", owner_id, e)
+
+    def try_acquire_job_claim(self, app_key, scope, job_id, ttl_seconds=90.0, now=None):
+        """Acquire a per-job cross-instance CAS claim under claims/ without touching pending.json."""
+        if not self.is_persistent or job_id is None:
+            return True, "0", None
+
+        object_name = self._claim_object_name(app_key, scope, job_id)
+        now_ts = float(now if now is not None else time.time())
+        payload = {
+            "status": "claimed",
+            "runner_name": None,
+            "updated_at": now_ts,
+            "expires_at": now_ts + float(ttl_seconds),
+        }
+
+        try:
+            if self.bucket:
+                new_gen = self._gcs_write_json(object_name, payload, expected_generation="0")
+            else:
+                new_gen = self._local_write_json(self._local_claim_file(object_name), payload, expected_generation="0")
+            return True, new_gen, None
+        except PoolStoreConflictError:
+            pass
+
+        try:
+            if self.bucket:
+                doc, gen = self._gcs_read_json(object_name)
+            else:
+                doc, gen = self._local_read_json(self._local_claim_file(object_name))
+        except PoolStoreConflictError:
+            return False, None, None
+
+        if isinstance(doc, dict) and float(doc.get("expires_at") or 0.0) > now_ts:
+            return False, None, doc.get("runner_name")
+
+        try:
+            if self.bucket:
+                new_gen = self._gcs_write_json(object_name, payload, expected_generation=gen)
+            else:
+                new_gen = self._local_write_json(self._local_claim_file(object_name), payload, expected_generation=gen)
+            return True, new_gen, None
+        except PoolStoreConflictError:
+            return False, None, None
+
+    def finalize_job_claim(
+        self, app_key, scope, job_id, runner_name, expected_generation=None, ttl_seconds=1800.0, now=None
+    ):
+        """Record the spawned runner name on an existing job claim (best-effort)."""
+        if not self.is_persistent or job_id is None:
+            return
+        object_name = self._claim_object_name(app_key, scope, job_id)
+        now_ts = float(now if now is not None else time.time())
+        payload = {
+            "status": "spawned",
+            "runner_name": runner_name,
+            "updated_at": now_ts,
+            "expires_at": now_ts + float(ttl_seconds),
+        }
+        try:
+            if self.bucket:
+                self._gcs_write_json(object_name, payload, expected_generation=expected_generation)
+            else:
+                self._local_write_json(
+                    self._local_claim_file(object_name), payload, expected_generation=expected_generation
+                )
+        except PoolStoreConflictError:
+            logger.info("Job claim %s generation changed before finalize (runner=%s)", object_name, runner_name)
+        except Exception as e:
+            logger.warning("Failed to finalize job claim %s (runner=%s): %s", object_name, runner_name, e)
+
+    def release_job_claim(
+        self, app_key, scope, job_id, expected_generation=None, expected_runner_name=None, now=None
+    ):
+        """Release a job claim via CAS so retries can re-acquire immediately (best-effort)."""
+        if not self.is_persistent or job_id is None:
+            return
+        if expected_generation is None and not expected_runner_name:
+            return
+        object_name = self._claim_object_name(app_key, scope, job_id)
+        now_ts = float(now if now is not None else time.time())
+        target_gen = expected_generation
+        if target_gen is None:
+            try:
+                if self.bucket:
+                    doc, target_gen = self._gcs_read_json(object_name)
+                else:
+                    doc, target_gen = self._local_read_json(self._local_claim_file(object_name))
+            except PoolStoreConflictError:
+                return
+            except Exception as e:
+                logger.warning("Failed to inspect job claim %s before release: %s", object_name, e)
+                return
+            if not isinstance(doc, dict) or doc.get("runner_name") != expected_runner_name:
+                return
+
+        payload = {
+            "status": "released",
+            "runner_name": None,
+            "updated_at": now_ts,
+            "expires_at": 0.0,
+        }
+        try:
+            if self.bucket:
+                self._gcs_write_json(object_name, payload, expected_generation=target_gen)
+            else:
+                self._local_write_json(self._local_claim_file(object_name), payload, expected_generation=target_gen)
+        except PoolStoreConflictError:
+            logger.info("Job claim %s generation changed before release", object_name)
+        except Exception as e:
+            logger.warning("Failed to release job claim %s: %s", object_name, e)

@@ -983,7 +983,9 @@ def delete_instance():
 def trigger_reconcile():
     lang = _get_lang()
     try:
-        created = WebhookService().reconcile_queued_jobs(force_sweep=True, max_duration_seconds=25.0)
+        created = WebhookService().reconcile_queued_jobs(
+            force_sweep=True, max_duration_seconds=25.0, interactive=True
+        )
         flash(translate(lang, "flash.reconcile_spawned", count=len(created)), "success")
     except Exception as e:
         _flash_lang("flash.reconcile_failed", "error", error=str(e))

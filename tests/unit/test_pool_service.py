@@ -292,3 +292,109 @@ class TestPoolStore:
         with patch.object(GCloudClient, "_get_session", return_value=session):
             ok, gen = store.try_acquire_reconcile_lease("inst-loser", ttl_seconds=150.0, now=1_800_000_000.0)
         assert ok is False and gen is None
+
+    def test_renew_reconcile_lease_extends_ttl_and_detects_conflict(self, tmp_path):
+        """renew_reconcile_lease bumps generation, extends TTL, and returns (False, None) on conflict."""
+        store = PoolStore(bucket="", local_path=str(tmp_path))
+        t0 = 1_800_000_000.0
+        ok, gen1 = store.try_acquire_reconcile_lease("inst-a", ttl_seconds=120.0, now=t0)
+        assert ok is True and gen1 is not None
+
+        # Renew at t0 + 60s extends expiry to t0 + 180s.
+        renewed, gen2 = store.renew_reconcile_lease("inst-a", expected_generation=gen1, ttl_seconds=120.0, now=t0 + 60.0)
+        assert renewed is True and gen2 is not None and gen2 != gen1
+
+        # Peer cannot take over at t0 + 150s because renewal extended expiry past t0 + 120s.
+        ok_peer, _ = store.try_acquire_reconcile_lease("inst-b", ttl_seconds=120.0, now=t0 + 150.0)
+        assert ok_peer is False
+
+        # Stale generation renewal fails cleanly.
+        stale_ok, stale_gen = store.renew_reconcile_lease("inst-a", expected_generation=gen1, ttl_seconds=120.0, now=t0 + 70.0)
+        assert stale_ok is False and stale_gen is None
+
+        # GCS 412 conflict on renewal returns (False, None).
+        gcs_store = PoolStore(bucket="cfg-bucket", local_path="")
+        session = MagicMock()
+        r_412 = MagicMock()
+        r_412.status_code = 412
+        r_412.text = "Precondition Failed"
+        session.request.return_value = r_412
+        with patch.object(GCloudClient, "_get_session", return_value=session):
+            ok_gcs, gen_gcs = gcs_store.renew_reconcile_lease("inst-a", expected_generation="7", now=t0)
+        assert ok_gcs is False and gen_gcs is None
+
+    def test_job_claims_enforce_cas_dedupe_finalize_release_expiry_and_gcs_412(self, tmp_path):
+        """Per-job claims under claims/ isolate from pending.json, dedupe across instances, and honor TTL/release."""
+        store = PoolStore(bucket="", local_path=str(tmp_path))
+        pending_gen_before = store.save_pending({"inflight_ops": [], "queued_retries": []})
+        t0 = 1_800_000_000.0
+
+        ok1, gen1, runner1 = store.try_acquire_job_claim("personal", "owner/repo", 42, ttl_seconds=90.0, now=t0)
+        assert ok1 is True and gen1 is not None and runner1 is None
+        assert (tmp_path / "claims" / "personal-owner-repo-42.json").is_file()
+
+        # Concurrent container is rejected while claim is active.
+        ok2, gen2, runner2 = store.try_acquire_job_claim("personal", "owner/repo", 42, ttl_seconds=90.0, now=t0 + 10.0)
+        assert ok2 is False and gen2 is None and runner2 is None
+
+        # Finalize records spawned runner name and extends TTL.
+        store.finalize_job_claim(
+            "personal",
+            "owner/repo",
+            42,
+            "gcp-runner-p1-aaaabbbbccccdddd",
+            expected_generation=gen1,
+            ttl_seconds=1800.0,
+            now=t0 + 12.0,
+        )
+        ok3, gen3, runner3 = store.try_acquire_job_claim("personal", "owner/repo", 42, ttl_seconds=90.0, now=t0 + 200.0)
+        assert ok3 is False and gen3 is None and runner3 == "gcp-runner-p1-aaaabbbbccccdddd"
+
+        # Mismatched expected_runner_name does NOT release the claim.
+        store.release_job_claim("personal", "owner/repo", 42, expected_runner_name="gcp-runner-other", now=t0 + 201.0)
+        ok4, _, runner4 = store.try_acquire_job_claim("personal", "owner/repo", 42, ttl_seconds=90.0, now=t0 + 202.0)
+        assert ok4 is False and runner4 == "gcp-runner-p1-aaaabbbbccccdddd"
+
+        # Matching expected_runner_name releases so retry acquires immediately.
+        store.release_job_claim(
+            "personal",
+            "owner/repo",
+            42,
+            expected_runner_name="gcp-runner-p1-aaaabbbbccccdddd",
+            now=t0 + 203.0,
+        )
+        ok5, gen5, _ = store.try_acquire_job_claim("personal", "owner/repo", 42, ttl_seconds=90.0, now=t0 + 204.0)
+        assert ok5 is True and gen5 is not None
+
+        # After TTL expires without release (e.g. container crash), takeover succeeds cleanly.
+        ok6, gen6, _ = store.try_acquire_job_claim("personal", "owner/repo", 42, ttl_seconds=90.0, now=t0 + 300.0)
+        assert ok6 is True and gen6 is not None and gen6 != gen5
+
+        # Release by expected_generation frees immediately; pending.json untouched.
+        store.release_job_claim("personal", "owner/repo", 42, expected_generation=gen6, now=t0 + 301.0)
+        ok7, _, _ = store.try_acquire_job_claim("personal", "owner/repo", 42, ttl_seconds=90.0, now=t0 + 302.0)
+        assert ok7 is True
+        _, pending_gen_after = store.load_pending()
+        assert pending_gen_after == pending_gen_before
+
+        # GCS fast path uses 1 POST with ifGenerationMatch=0; on 412 reads existing spawned runner.
+        gcs_store = PoolStore(bucket="cfg-bucket", local_path="")
+        session = MagicMock()
+
+        def _resp(code, data):
+            r = MagicMock()
+            r.status_code = code
+            r.json.return_value = data
+            r.text = str(data)
+            return r
+
+        session.request.side_effect = [
+            _resp(412, {"error": {"message": "Precondition Failed"}}),
+            _resp(200, {"generation": "11"}),
+            _resp(200, {"status": "spawned", "runner_name": "gcp-runner-p1-peer", "expires_at": t0 + 1800.0}),
+        ]
+        with patch.object(GCloudClient, "_get_session", return_value=session):
+            ok_g, gen_g, runner_g = gcs_store.try_acquire_job_claim("personal", "owner/repo", 42, now=t0)
+        assert ok_g is False and gen_g is None and runner_g == "gcp-runner-p1-peer"
+        assert session.request.call_args_list[0].kwargs["params"]["ifGenerationMatch"] == "0"
+        assert session.request.call_args_list[0].kwargs["params"]["name"] == "claims/personal-owner-repo-42.json"

@@ -944,7 +944,7 @@ class TestAdminPoolAndInstanceOperations:
         resp = client.post("/admin/reconcile", data={"csrf_token": csrf})
         assert resp.status_code == 302
         mock_ws_cls.return_value.reconcile_queued_jobs.assert_called_once_with(
-            force_sweep=True, max_duration_seconds=25.0
+            force_sweep=True, max_duration_seconds=25.0, interactive=True
         )
 
     @patch("app.routes.admin.GCloudClient")

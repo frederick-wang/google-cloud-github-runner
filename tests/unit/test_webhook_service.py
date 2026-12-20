@@ -2124,3 +2124,304 @@ class TestRedeliveryWatermarksAndBlindGap:
         service = WebhookService(pool_store=store)
         assert service.reconcile_queued_jobs(force_sweep=True) == []
         mock_load_apps.assert_not_called()
+
+    @patch("app.services.webhook_service.GCloudClient")
+    @patch("app.services.webhook_service.GitHubClient")
+    def test_cross_instance_job_claims_dedupe_webhooks_retries_sweeps_and_release_on_failure(
+        self, mock_gh_class, mock_gc_class, tmp_path
+    ):
+        """Shared claims/ dedupe across separate container instances and release cleanly on failures."""
+        from collections import Counter
+        from app.services.pool_service import PoolStore
+        from app.services.webhook_service import clear_webhook_caches
+        import time
+
+        store = PoolStore(local_path=str(tmp_path))
+        store.save_config(
+            {
+                "pools": [
+                    {
+                        "key": "p1",
+                        "project_id": "example-p1",
+                        "zones": ["us-central1-a"],
+                        "weight": 100,
+                        "enabled": True,
+                    }
+                ]
+            }
+        )
+        tpl = Mock(name="gcp-mid-20260101000000", self_link="https://tpl")
+        tpl.name = "gcp-mid-20260101000000"
+        mock_gc = mock_gc_class.return_value
+        mock_gc.find_template.return_value = tpl
+        mock_gc.new_instance_name.side_effect = [
+            "gcp-runner-p1-aaaa1111bbbb2222",
+            "gcp-runner-p1-cccc3333dddd4444",
+            "gcp-runner-p1-eeee5555ffff6666",
+        ]
+        mock_gc.create_runner_instance.side_effect = [
+            "gcp-runner-p1-aaaa1111bbbb2222",
+            "gcp-runner-p1-cccc3333dddd4444",
+            "gcp-runner-p1-eeee5555ffff6666",
+        ]
+        mock_gc.last_operation_name = ""
+        mock_gc.last_operation_status = "DONE"
+        mock_gh = mock_gh_class.return_value
+        mock_gh.generate_jit_config.return_value = ("jit-tok", 101)
+
+        payload = {
+            "action": "queued",
+            "workflow_job": {"id": 5001, "labels": ["gcp-mid"]},
+            "repository": {"full_name": "owner/repo"},
+        }
+
+        # Container A spawns job 5001; inflight_ops is empty, yet Container B still dedupes via claims/.
+        svc_a = WebhookService(pool_store=store)
+        res_a = svc_a.handle_workflow_job(payload, delivery_id="d-a")
+        assert res_a == {"action": "created", "runner_name": "gcp-runner-p1-aaaa1111bbbb2222"}
+
+        clear_webhook_caches()  # simulate second Cloud Run container with empty local cache
+        svc_b = WebhookService(pool_store=store)
+        res_b = svc_b.handle_workflow_job(payload, delivery_id="d-b")
+        assert res_b == {"action": "deduped", "runner_name": "gcp-runner-p1-aaaa1111bbbb2222"}
+        assert mock_gc.create_runner_instance.call_count == 1
+
+        # Sweep also skips job 5001 because its shared claim is already finalized.
+        mock_gh.list_runner_jobs_snapshot.return_value = {
+            "queued": [
+                {
+                    "template": "gcp-mid",
+                    "repo": "owner/repo",
+                    "org": None,
+                    "job_id": 5001,
+                    "created_at": "2020-01-01T00:00:00Z",
+                }
+            ],
+            "in_progress_counts": Counter(),
+        }
+        mock_gc.list_runner_status_snapshot.return_value = {"booting": Counter(), "running": Counter(), "names": set()}
+        sweep_created, clean = svc_b._sweep_single_app_with_status(mock_gh, app_key="default")
+        assert sweep_created == [] and clean is True
+        assert mock_gc.create_runner_instance.call_count == 1
+
+        # If an inflight GCE op for job 5001 fails asynchronously, _process_pending_state releases the
+        # failed runner's claim and immediately retries with a replacement VM!
+        now = time.time()
+        store.save_pending(
+            {
+                "inflight_ops": [
+                    {
+                        "op_name": "op-fail-5001",
+                        "pool_key": "p1",
+                        "project_id": "example-p1",
+                        "zone": "us-central1-a",
+                        "instance_name": "gcp-runner-p1-aaaa1111bbbb2222",
+                        "runner_id": 101,
+                        "template_name": "gcp-mid",
+                        "repo": "owner/repo",
+                        "org": None,
+                        "app_key": "default",
+                        "job_id": 5001,
+                        "created_at": now,
+                    }
+                ],
+                "queued_retries": [],
+            }
+        )
+        mock_gc.get_zone_operation.return_value = {
+            "name": "op-fail-5001",
+            "status": "DONE",
+            "error": RuntimeError("ZONE_RESOURCE_POOL_EXHAUSTED"),
+        }
+        mock_gh.get_job_status.return_value = "queued"
+        retried = svc_b._process_pending_state({"default": mock_gh}, mock_gh, now)
+        assert retried == ["gcp-runner-p1-cccc3333dddd4444"]
+        assert mock_gc.create_runner_instance.call_count == 2
+
+        # When webhook exhausts pools (instance_name=None), its claim is released so retry picks it up.
+        store.save_config(
+            {
+                "pools": [
+                    {
+                        "key": "p1",
+                        "project_id": "example-p1",
+                        "zones": ["us-central1-a"],
+                        "weight": 100,
+                        "enabled": False,
+                    }
+                ]
+            }
+        )
+        clear_webhook_caches()
+        res_queued = svc_a.handle_workflow_job(
+            {
+                "action": "queued",
+                "workflow_job": {"id": 5002, "labels": ["gcp-mid"]},
+                "repository": {"full_name": "owner/repo"},
+            },
+            delivery_id="d-exhaust",
+        )
+        assert res_queued == {"action": "queued", "runner_name": None}
+
+        # Re-enable pool: reconcile retry acquires released claim and spawns job 5002 cleanly.
+        store.save_config(
+            {
+                "pools": [
+                    {
+                        "key": "p1",
+                        "project_id": "example-p1",
+                        "zones": ["us-central1-a"],
+                        "weight": 100,
+                        "enabled": True,
+                    }
+                ]
+            }
+        )
+        retried_5002 = svc_b._process_pending_state({"default": mock_gh}, mock_gh, time.time())
+        assert retried_5002 == ["gcp-runner-p1-eeee5555ffff6666"]
+
+    @patch("app.services.webhook_service.load_github_apps")
+    @patch("app.services.webhook_service.build_github_client")
+    @patch("app.services.webhook_service.GCloudClient")
+    @patch("app.services.webhook_service.GitHubClient")
+    def test_reconcile_renews_lease_and_aborts_cleanly_when_lease_lost(
+        self, mock_gh_class, mock_gc_class, mock_build_gh, mock_load_apps, tmp_path
+    ):
+        """Long-running reconcile renews lease every 60s and aborts without releasing if renewal fails."""
+        from collections import Counter
+        from app.services.app_registry import GitHubAppConfig
+        from app.services.pool_service import PoolStore
+        import time
+
+        store = PoolStore(local_path=str(tmp_path))
+        store.save_config(
+            {
+                "pools": [
+                    {"key": "p1", "project_id": "example-p1", "zones": ["us-central1-a"], "weight": 100, "enabled": True}
+                ]
+            }
+        )
+        now = time.time()
+        store.save_pending(
+            {
+                "inflight_ops": [],
+                "queued_retries": [
+                    {
+                        "template_name": "gcp-mid",
+                        "repo": "o/r",
+                        "org": None,
+                        "app_key": "default",
+                        "job_id": 801,
+                        "created_at": now,
+                    },
+                    {
+                        "template_name": "gcp-mid",
+                        "repo": "o/r",
+                        "org": None,
+                        "app_key": "default",
+                        "job_id": 802,
+                        "created_at": now,
+                    },
+                ],
+                "last_delivery_check_ts": 0.0,
+                "last_full_sweep_ts": 0.0,
+            }
+        )
+        mock_load_apps.return_value = [
+            GitHubAppConfig(key="default", app_id="1", installation_id="10", private_key="P", webhook_secret="S")
+        ]
+        gh = Mock()
+        gh.get_job_status.return_value = "queued"
+        gh.redeliver_failed_webhooks.return_value = []
+        gh.list_runner_jobs_snapshot.return_value = {"queued": [], "in_progress_counts": Counter()}
+        mock_build_gh.return_value = gh
+
+        # Fake monotonic clock that jumps by 70s after the first retry, triggering renewal on retry 2.
+        mono_val = [1000.0]
+        service = WebhookService(pool_store=store)
+
+        def _spawn_and_advance(*args, **kwargs):
+            mono_val[0] += 70.0
+            return f"gcp-runner-p1-{kwargs.get('job_id')}"
+
+        service._handle_queued_job = Mock(side_effect=_spawn_and_advance)
+
+        # Spy on renew_reconcile_lease and release_reconcile_lease:
+        # 1st renewal succeeds; 2nd renewal (before delivery check) fails (lease stolen).
+        orig_renew = store.renew_reconcile_lease
+        renew_calls = []
+
+        def _renew_side_effect(owner_id, expected_generation, **kwargs):
+            renew_calls.append(expected_generation)
+            if len(renew_calls) == 1:
+                return orig_renew(owner_id, expected_generation, **kwargs)
+            return False, None
+
+        store.renew_reconcile_lease = Mock(side_effect=_renew_side_effect)
+        store.release_reconcile_lease = Mock(wraps=store.release_reconcile_lease)
+
+        with patch("app.services.webhook_service.time.monotonic", side_effect=lambda: mono_val[0]):
+            created = service.reconcile_queued_jobs(force_sweep=True, max_duration_seconds=300.0)
+
+        # Both retries ran (1st renewal succeeded before retry 2), then 2nd renewal failed before
+        # delivery check/sweep so neither ran, and release_reconcile_lease was NOT called on the lost lease.
+        assert created == ["gcp-runner-p1-801", "gcp-runner-p1-802"]
+        assert len(renew_calls) == 2
+        assert renew_calls[1] != renew_calls[0]
+        gh.redeliver_failed_webhooks.assert_not_called()
+        gh.list_runner_jobs_snapshot.assert_not_called()
+        store.release_reconcile_lease.assert_not_called()
+
+    @patch("app.services.webhook_service.load_github_apps")
+    @patch("app.services.webhook_service.build_github_client")
+    @patch("app.services.webhook_service.GCloudClient")
+    @patch("app.services.webhook_service.GitHubClient")
+    def test_reconcile_holds_watermark_on_truncated_delivery_scan_while_persisting_guid_attempts(
+        self, mock_gh_class, mock_gc_class, mock_build_gh, mock_load_apps, tmp_path
+    ):
+        """When last_delivery_cutoff is None (pagination truncated), watermark stays held while guid_attempts persist."""
+        from collections import Counter
+        from app.services.app_registry import GitHubAppConfig
+        from app.services.pool_service import PoolStore
+
+        store = PoolStore(local_path=str(tmp_path))
+        store.save_config(
+            {
+                "pools": [
+                    {"key": "p1", "project_id": "example-p1", "zones": ["us-central1-a"], "weight": 100, "enabled": True}
+                ]
+            }
+        )
+        t1 = 1_800_000_000.0
+        old_wm = t1 - 600.0
+        store.save_pending(
+            {
+                "inflight_ops": [],
+                "queued_retries": [],
+                "delivery_watermarks": {"app1": old_wm},
+                "last_delivery_check_ts": old_wm,
+                "last_full_sweep_ts": t1 + 1000.0,
+            }
+        )
+        mock_load_apps.return_value = [
+            GitHubAppConfig(key="app1", app_id="1", installation_id="10", private_key="P", webhook_secret="S")
+        ]
+        gh = Mock()
+        gh.last_delivery_cutoff = None
+        gh.list_runner_jobs_snapshot.return_value = {"queued": [], "in_progress_counts": Counter()}
+
+        def _fake_truncated_redeliver(since, attempted, guid_attempts=None):
+            if isinstance(guid_attempts, dict):
+                guid_attempts["guid-partial-ok"] = 1
+            return [777]
+
+        gh.redeliver_failed_webhooks.side_effect = _fake_truncated_redeliver
+        mock_build_gh.return_value = gh
+
+        service = WebhookService(pool_store=store)
+        with patch("app.services.webhook_service.time.time", return_value=t1):
+            service.reconcile_queued_jobs()
+
+        pending_after, _ = store.load_pending()
+        assert pending_after["delivery_watermarks"]["app1"] == old_wm
+        assert pending_after["redelivery_attempts"]["app1"]["guid-partial-ok"]["count"] == 1

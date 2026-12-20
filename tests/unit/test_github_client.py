@@ -515,6 +515,8 @@ class TestGitHubClientEnhancements:
         # ID 11 POST error did not abort ID 14 (4xx).
         assert redelivered_t1 == [10, 14]
         assert guid_counts["guid-cap"] == 1
+        # ID 11 at t_40s failed transiently -> last_delivery_cutoff clamped to t_40s instead of t_20s.
+        assert client.last_delivery_cutoff == now_ts - 40.0
 
         # Cross-tick retry of failed redelivery=True up to MAX_REDELIVERY_ATTEMPTS=2, even after cache clear!
         GitHubClient.clear_caches()
@@ -628,3 +630,101 @@ class TestGitHubClientEnhancements:
         assert mock_get.call_count == 1
         mock_post.assert_not_called()
         assert not any("MAX_DELIVERY_PAGES" in r.message for r in caplog.records)
+
+    @patch("app.clients.github_client.requests.post")
+    @patch("app.clients.github_client.requests.get")
+    @patch.object(GitHubClient, "_generate_jwt", return_value="JWT_TOKEN")
+    def test_redeliver_clamps_cutoff_on_5xx_ignores_404_and_returns_none_on_truncation(
+        self, mock_jwt, mock_get, mock_post, mock_env_vars, caplog
+    ):
+        """Transient 5xx clamps last_delivery_cutoff; permanent 404 does not; MAX_DELIVERY_PAGES sets None."""
+        from datetime import datetime, timedelta, timezone
+        import logging
+        import requests as req
+        from app.clients.github_client import MAX_DELIVERY_PAGES
+
+        now_dt = datetime(2026, 12, 20, 12, 0, 0, tzinfo=timezone.utc)
+        now_ts = now_dt.timestamp()
+        t_40s = (now_dt - timedelta(seconds=40)).isoformat().replace("+00:00", "Z")
+        t_100s = (now_dt - timedelta(seconds=100)).isoformat().replace("+00:00", "Z")
+
+        # Case 1: Transient 502 on delivery at t_100s clamps cutoff to now_ts - 100s.
+        page_502 = MagicMock()
+        page_502.links = {}
+        page_502.json.return_value = [
+            {
+                "id": 201,
+                "guid": "g-ok",
+                "event": "workflow_job",
+                "status_code": 500,
+                "delivered_at": t_40s,
+            },
+            {
+                "id": 202,
+                "guid": "g-502",
+                "event": "workflow_job",
+                "status_code": 500,
+                "delivered_at": t_100s,
+            },
+        ]
+        mock_get.return_value = page_502
+
+        def _post_502(url, **kwargs):
+            if url.endswith("/202/attempts"):
+                resp = MagicMock()
+                resp.status_code = 502
+                raise req.HTTPError("502 Bad Gateway", response=resp)
+            ok = MagicMock()
+            ok.raise_for_status.return_value = None
+            return ok
+
+        mock_post.side_effect = _post_502
+        client = GitHubClient()
+        res_502 = client.redeliver_failed_webhooks(now_ts - 300.0, now=now_ts)
+        assert res_502 == [201]
+        assert client.last_delivery_cutoff == now_ts - 100.0
+
+        # Case 2: Permanent 404 on /attempts does NOT hold cutoff back forever.
+        GitHubClient.clear_caches()
+        page_404 = MagicMock()
+        page_404.links = {}
+        page_404.json.return_value = [
+            {
+                "id": 203,
+                "guid": "g-404",
+                "event": "workflow_job",
+                "status_code": 500,
+                "delivered_at": t_100s,
+            }
+        ]
+        mock_get.return_value = page_404
+        resp_404 = MagicMock()
+        resp_404.status_code = 404
+        mock_post.side_effect = req.HTTPError("404 Not Found", response=resp_404)
+        res_404 = client.redeliver_failed_webhooks(now_ts - 300.0, now=now_ts)
+        assert res_404 == []
+        assert client.last_delivery_cutoff == now_ts - 20.0
+
+        # Case 3: Pagination hitting MAX_DELIVERY_PAGES with remaining next cursor sets last_delivery_cutoff=None.
+        GitHubClient.clear_caches()
+        trunc_pages = []
+        for idx in range(MAX_DELIVERY_PAGES):
+            p = MagicMock()
+            p.links = {"next": {"url": f"https://api.github.com/app/hook/deliveries?cursor=p{idx + 2}"}}
+            p.json.return_value = [
+                {
+                    "id": 300 + idx,
+                    "guid": f"g-trunc-{idx}",
+                    "event": "workflow_job",
+                    "status_code": 200,
+                    "delivered_at": t_40s,
+                }
+            ]
+            trunc_pages.append(p)
+        mock_get.side_effect = trunc_pages
+        mock_post.side_effect = None
+        with caplog.at_level(logging.WARNING, logger="app.clients.github_client"):
+            res_trunc = client.redeliver_failed_webhooks(now_ts - 300.0, now=now_ts)
+        assert res_trunc == []
+        assert client.last_delivery_cutoff is None
+        assert any("holding delivery watermark" in r.message for r in caplog.records)

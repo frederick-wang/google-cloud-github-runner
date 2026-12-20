@@ -376,6 +376,8 @@ class GitHubClient:
         redelivered = []
         succeeded_guids = set()
         tick_attempted_guids = set()
+        earliest_failed_retry_ts = None
+        truncated = False
 
         for page_idx in range(MAX_DELIVERY_PAGES):
             response = requests.get(
@@ -449,9 +451,20 @@ class GitHubClient:
                     resp_code = getattr(resp_obj, "status_code", None)
                     if resp_code in (401, 403, 429):
                         raise
+                    if resp_code is None or resp_code == 408 or resp_code >= 500:
+                        earliest_failed_retry_ts = (
+                            delivered_at
+                            if earliest_failed_retry_ts is None
+                            else min(earliest_failed_retry_ts, delivered_at)
+                        )
                     logger.warning("Failed to redeliver webhook delivery %s: %s", delivery_id, e)
                     continue
                 except requests.RequestException as e:
+                    earliest_failed_retry_ts = (
+                        delivered_at
+                        if earliest_failed_retry_ts is None
+                        else min(earliest_failed_retry_ts, delivered_at)
+                    )
                     logger.warning("Failed to redeliver webhook delivery %s: %s", delivery_id, e)
                     continue
 
@@ -492,15 +505,21 @@ class GitHubClient:
             if not isinstance(next_url, str) or not next_url.startswith("https://api.github.com/"):
                 break
             if page_idx == MAX_DELIVERY_PAGES - 1:
+                truncated = True
                 logger.warning(
-                    "Webhook delivery pagination hit MAX_DELIVERY_PAGES=%d; older deliveries may be skipped",
+                    "Webhook delivery pagination hit MAX_DELIVERY_PAGES=%d; holding delivery watermark",
                     MAX_DELIVERY_PAGES,
                 )
                 break
             url = next_url
             params = None
 
-        self.last_delivery_cutoff = cutoff
+        if truncated:
+            self.last_delivery_cutoff = None
+        elif earliest_failed_retry_ts is not None:
+            self.last_delivery_cutoff = min(cutoff, earliest_failed_retry_ts)
+        else:
+            self.last_delivery_cutoff = cutoff
         return redelivered
 
     def delete_runner(self, runner_id, org_name=None, repo_name=None, delivery_id=None):
