@@ -1947,3 +1947,155 @@ class TestReconcileLroAndSweepHardening:
         assert result == "gcp-runner-pb-5555666677778888"
         assert attempted_targets == [("example-proj-a", "us-central1-b"), ("example-proj-b", "us-central1-a")]
         assert mock_gh.generate_jit_config.call_count == 2
+
+
+class TestRedeliveryWatermarksAndBlindGap:
+    @patch("app.clients.github_client.requests.post")
+    @patch("app.clients.github_client.requests.get")
+    @patch("app.services.webhook_service.load_github_apps")
+    @patch("app.services.webhook_service.build_github_client")
+    @patch("app.services.webhook_service.GCloudClient")
+    @patch("app.services.webhook_service.GitHubClient")
+    def test_failure_10s_before_tick1_is_skipped_then_redelivered_on_tick2(
+        self, mock_gh_class, mock_gc_class, mock_build_gh, mock_load_apps, mock_req_get, mock_req_post, tmp_path
+    ):
+        """A failure at t1 - 10s (> cutoff) is skipped on tick 1 and recovered on tick 2."""
+        from collections import Counter
+        from datetime import datetime, timezone
+        from app.clients.github_client import GitHubClient
+        from app.services.app_registry import GitHubAppConfig
+        from app.services.pool_service import PoolStore
+
+        store = PoolStore(local_path=str(tmp_path))
+        store.save_config(
+            {
+                "pools": [
+                    {"key": "p1", "project_id": "example-p1", "zones": ["us-central1-a"], "weight": 100, "enabled": True}
+                ]
+            }
+        )
+        t1 = 1_800_000_000.0
+        t2 = t1 + 300.0
+        store.save_pending({"inflight_ops": [], "queued_retries": [], "last_full_sweep_ts": t2})
+
+        fail_iso = datetime.fromtimestamp(t1 - 10.0, tz=timezone.utc).isoformat().replace("+00:00", "Z")
+        delivery_resp = Mock()
+        delivery_resp.links = {}
+        delivery_resp.json.return_value = [
+            {
+                "id": 9001,
+                "guid": "guid-blind-gap",
+                "event": "workflow_job",
+                "status_code": None,
+                "redelivery": False,
+                "delivered_at": fail_iso,
+            }
+        ]
+        mock_req_get.return_value = delivery_resp
+        mock_req_post.return_value = Mock()
+
+        real_gh = GitHubClient(app_id="1", installation_id="10", private_key="PEM", app_key="app1")
+        real_gh._generate_jwt = Mock(return_value="JWT")
+        real_gh.list_runner_jobs_snapshot = Mock(return_value={"queued": [], "in_progress_counts": Counter()})
+        mock_load_apps.return_value = [
+            GitHubAppConfig(key="app1", app_id="1", installation_id="10", private_key="PEM", webhook_secret="S")
+        ]
+        mock_build_gh.return_value = real_gh
+
+        service = WebhookService(pool_store=store)
+
+        # Tick 1 at t1: delivery at t1 - 10s is > cutoff (t1 - 20s), so skipped; watermark saves t1 - 20s.
+        with patch("app.services.webhook_service.time.time", return_value=t1), patch(
+            "app.clients.github_client.datetime"
+        ) as mock_dt:
+            mock_dt.now.return_value = datetime.fromtimestamp(t1, tz=timezone.utc)
+            mock_dt.fromisoformat = datetime.fromisoformat
+            service.reconcile_queued_jobs()
+
+        assert mock_req_post.call_count == 0
+        pending_after_t1, _ = store.load_pending()
+        assert pending_after_t1["delivery_watermarks"]["app1"] == t1 - 20.0
+
+        # Tick 2 at t2: since = (t1 - 20s) - 2s = t1 - 22s <= t1 - 10s <= t2 - 20s -> redelivered!
+        with patch("app.services.webhook_service.time.time", return_value=t2), patch(
+            "app.clients.github_client.datetime"
+        ) as mock_dt:
+            mock_dt.now.return_value = datetime.fromtimestamp(t2, tz=timezone.utc)
+            mock_dt.fromisoformat = datetime.fromisoformat
+            service.reconcile_queued_jobs()
+
+        mock_req_post.assert_called_once()
+        assert mock_req_post.call_args.args[0].endswith("/app/hook/deliveries/9001/attempts")
+        pending_after_t2, _ = store.load_pending()
+        assert pending_after_t2["delivery_watermarks"]["app1"] == t2 - 20.0
+        assert pending_after_t2["redelivery_attempts"]["app1"]["guid-blind-gap"]["count"] == 1
+
+    @patch("app.services.webhook_service.load_github_apps")
+    @patch("app.services.webhook_service.build_github_client")
+    @patch("app.services.webhook_service.GCloudClient")
+    @patch("app.services.webhook_service.GitHubClient")
+    def test_per_app_delivery_watermark_isolates_app_failure(
+        self, mock_gh_class, mock_gc_class, mock_build_gh, mock_load_apps, tmp_path
+    ):
+        """Legacy watermark migrates safely on partial failure; failed App A keeps its watermark while App B advances."""
+        from collections import Counter
+        from app.services.app_registry import GitHubAppConfig
+        from app.services.pool_service import PoolStore
+
+        store = PoolStore(local_path=str(tmp_path))
+        store.save_config(
+            {
+                "pools": [
+                    {"key": "p1", "project_id": "example-p1", "zones": ["us-central1-a"], "weight": 100, "enabled": True}
+                ]
+            }
+        )
+        t1 = 1_800_000_000.0
+        legacy_wm = t1 - 400.0
+        # Start with legacy scalar only (pre-upgrade pending.json) to verify migration preserves app_a's watermark!
+        store.save_pending(
+            {
+                "inflight_ops": [],
+                "queued_retries": [],
+                "last_delivery_check_ts": legacy_wm,
+                "last_full_sweep_ts": t1 + 1000.0,
+            }
+        )
+        mock_load_apps.return_value = [
+            GitHubAppConfig(key="app_a", app_id="1", installation_id="10", private_key="P", webhook_secret="S"),
+            GitHubAppConfig(key="app_b", app_id="2", installation_id="20", private_key="P", webhook_secret="S"),
+        ]
+        gh_a = Mock()
+        gh_a.redeliver_failed_webhooks.side_effect = RuntimeError("GitHub 502 for app_a")
+        gh_a.list_runner_jobs_snapshot.return_value = {"queued": [], "in_progress_counts": Counter()}
+        gh_b = Mock()
+        gh_b.redeliver_failed_webhooks.return_value = [42]
+        gh_b.last_delivery_cutoff = t1 - 20.0
+        gh_b.list_runner_jobs_snapshot.return_value = {"queued": [], "in_progress_counts": Counter()}
+        mock_build_gh.side_effect = lambda cfg: gh_a if cfg.key == "app_a" else gh_b
+
+        service = WebhookService(pool_store=store)
+        with patch("app.services.webhook_service.time.time", return_value=t1):
+            service.reconcile_queued_jobs()
+
+        pending_after, _ = store.load_pending()
+        assert pending_after["delivery_watermarks"]["app_a"] == legacy_wm
+        assert pending_after["delivery_watermarks"]["app_b"] == t1 - 20.0
+        assert pending_after["last_delivery_check_ts"] == legacy_wm
+        gh_b.redeliver_failed_webhooks.assert_called_once()
+        assert gh_b.redeliver_failed_webhooks.call_args.args[0] == legacy_wm - 2.0
+
+        # Next tick 60s later retries app_a from legacy_wm - 2.0 while keeping app_b throttled.
+        gh_a.redeliver_failed_webhooks.side_effect = None
+        gh_a.redeliver_failed_webhooks.return_value = [99]
+        gh_a.last_delivery_cutoff = (t1 + 60.0) - 20.0
+        with patch("app.services.webhook_service.time.time", return_value=t1 + 60.0):
+            service.reconcile_queued_jobs()
+
+        assert gh_a.redeliver_failed_webhooks.call_count == 2
+        assert gh_a.redeliver_failed_webhooks.call_args.args[0] == legacy_wm - 2.0
+        assert gh_b.redeliver_failed_webhooks.call_count == 1
+        pending_tick2, _ = store.load_pending()
+        assert pending_tick2["delivery_watermarks"]["app_a"] == t1 + 40.0
+        assert pending_tick2["delivery_watermarks"]["app_b"] == t1 - 20.0
+        assert pending_tick2["last_delivery_check_ts"] == t1 - 20.0

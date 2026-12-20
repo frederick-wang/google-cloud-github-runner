@@ -1,7 +1,7 @@
 """
 GitHub Client for authenticating and interacting with the GitHub API.
 """
-from collections import Counter
+from collections import Counter, OrderedDict
 from datetime import datetime, timezone
 import logging
 import os
@@ -18,7 +18,10 @@ REQUEST_TIMEOUT = 30  # seconds
 DEFAULT_RUNNER_GROUP_ID = 1  # GitHub's built-in "Default" runner group
 TOKEN_REFRESH_MARGIN = 300  # refresh 5 minutes before expiry
 DEFAULT_TOKEN_TTL = 3300  # 55 minutes when expires_at is absent
-MAX_TRACKED_REDELIVERIES = 500
+DELIVERY_CUTOFF_SECONDS = 20.0
+MAX_DELIVERY_PAGES = 10
+MAX_REDELIVERY_ATTEMPTS = 2
+MAX_TRACKED_REDELIVERIES = 2048
 
 logger = logging.getLogger(__name__)
 
@@ -47,6 +50,8 @@ class GitHubClient:
 
     _token_cache = {}
     _runner_group_cache = {}
+    _redelivered_delivery_ids = OrderedDict()
+    _redelivery_guid_attempts = OrderedDict()
     _cache_lock = threading.Lock()
 
     def __init__(
@@ -76,16 +81,19 @@ class GitHubClient:
         raw_group = runner_group if runner_group is not None else os.environ.get("GITHUB_RUNNER_GROUP", "")
         self.runner_group = (raw_group or "").strip()
         self._runner_group_ids = {}
+        self.last_delivery_cutoff = None
 
         if not all([self.app_id, self.installation_id]) or not (self.private_key_path or self.private_key):
             logger.warning("GitHub App configuration missing.")
 
     @classmethod
     def clear_caches(cls):
-        """Clear cached installation tokens and runner group IDs (for tests)."""
+        """Clear cached installation tokens, runner group IDs, and redelivery tracking (for tests)."""
         with cls._cache_lock:
             cls._token_cache.clear()
             cls._runner_group_cache.clear()
+            cls._redelivered_delivery_ids.clear()
+            cls._redelivery_guid_attempts.clear()
 
     def _get_private_key(self):
         """
@@ -348,46 +356,151 @@ class GitHubClient:
         response.raise_for_status()
         return response.json().get("status")
 
-    def redeliver_failed_webhooks(self, since_timestamp, attempted_ids=None):
-        """Redeliver recent failed workflow_job webhook deliveries using the App JWT."""
-        if attempted_ids is None:
-            attempted_ids = set()
-        headers = self._app_jwt_headers()
-        response = requests.get(
-            "https://api.github.com/app/hook/deliveries",
-            headers=headers,
-            params={"per_page": 30},
-            timeout=REQUEST_TIMEOUT,
-        )
-        response.raise_for_status()
-        now = datetime.now(timezone.utc).timestamp()
-        cutoff = now - 20.0
-        redelivered = []
-        for delivery in response.json():
-            delivery_id = delivery.get("id")
-            if delivery_id is None or delivery_id in attempted_ids:
-                continue
-            if delivery.get("event") != "workflow_job":
-                continue
-            if delivery.get("redelivery"):
-                continue
-            status_code = delivery.get("status_code")
-            if status_code is not None and 200 <= int(status_code) < 300:
-                continue
-            delivered_at = _parse_iso_timestamp(delivery.get("delivered_at"))
-            if delivered_at is None or delivered_at < since_timestamp or delivered_at > cutoff:
-                continue
+    def redeliver_failed_webhooks(self, since_timestamp, attempted_ids=None, now=None, guid_attempts=None):
+        """Redeliver recent failed workflow_job webhook deliveries using the App JWT.
 
-            retry_resp = requests.post(
-                f"https://api.github.com/app/hook/deliveries/{delivery_id}/attempts",
+        Paginates unfiltered GET /app/hook/deliveries (per_page=100, no status=failure)
+        via Link cursor headers until older than since_timestamp, filters failed/timed-out
+        deliveries client-side, skips guids with a newer 2xx delivery, fires at most one
+        retry per guid per tick, isolates individual /attempts errors (re-raising 401/403/429),
+        and enforces MAX_REDELIVERY_ATTEMPTS per delivery guid.
+        """
+        now_ts = float(now if now is not None else datetime.now(timezone.utc).timestamp())
+        cutoff = now_ts - DELIVERY_CUTOFF_SECONDS
+        self.last_delivery_cutoff = None
+
+        headers = self._app_jwt_headers()
+        app_scope = str(self.app_id or self.app_key)
+        url = "https://api.github.com/app/hook/deliveries"
+        params = {"per_page": 100}
+        redelivered = []
+        succeeded_guids = set()
+        tick_attempted_guids = set()
+
+        for page_idx in range(MAX_DELIVERY_PAGES):
+            response = requests.get(
+                url,
                 headers=headers,
+                params=params,
                 timeout=REQUEST_TIMEOUT,
             )
-            retry_resp.raise_for_status()
-            attempted_ids.add(delivery_id)
-            if len(attempted_ids) > MAX_TRACKED_REDELIVERIES:
-                attempted_ids.pop()
-            redelivered.append(delivery_id)
+            response.raise_for_status()
+            page_items = response.json()
+            if not isinstance(page_items, list) or not page_items:
+                break
+
+            reached_older = False
+            for delivery in page_items:
+                if not isinstance(delivery, dict):
+                    continue
+                if delivery.get("event") != "workflow_job":
+                    continue
+
+                delivery_id = delivery.get("id")
+                guid_key = str(delivery.get("guid") or (delivery_id if delivery_id is not None else ""))
+
+                status_code = delivery.get("status_code")
+                is_success = False
+                if status_code is not None:
+                    try:
+                        is_success = 200 <= int(status_code) < 300
+                    except (TypeError, ValueError):
+                        is_success = False
+                if is_success:
+                    if guid_key:
+                        succeeded_guids.add(guid_key)
+                    continue
+
+                delivered_at = _parse_iso_timestamp(delivery.get("delivered_at"))
+                if delivered_at is None:
+                    continue
+                if delivered_at < since_timestamp:
+                    reached_older = True
+                    continue
+                if delivered_at > cutoff:
+                    continue
+
+                if delivery_id is None:
+                    continue
+                if guid_key in succeeded_guids or guid_key in tick_attempted_guids:
+                    continue
+                if attempted_ids is not None and delivery_id in attempted_ids:
+                    continue
+
+                id_cache_key = (app_scope, delivery_id)
+                guid_cache_key = (app_scope, guid_key)
+                persisted_attempts = int(guid_attempts.get(guid_key, 0)) if isinstance(guid_attempts, dict) else 0
+                with self._cache_lock:
+                    if id_cache_key in self._redelivered_delivery_ids:
+                        continue
+                    in_mem_attempts = self._redelivery_guid_attempts.get(guid_cache_key, 0)
+                if max(in_mem_attempts, persisted_attempts) >= MAX_REDELIVERY_ATTEMPTS:
+                    continue
+
+                try:
+                    retry_resp = requests.post(
+                        f"https://api.github.com/app/hook/deliveries/{delivery_id}/attempts",
+                        headers=headers,
+                        timeout=REQUEST_TIMEOUT,
+                    )
+                    retry_resp.raise_for_status()
+                except requests.HTTPError as e:
+                    resp_obj = getattr(e, "response", None)
+                    resp_code = getattr(resp_obj, "status_code", None)
+                    if resp_code in (401, 403, 429):
+                        raise
+                    logger.warning("Failed to redeliver webhook delivery %s: %s", delivery_id, e)
+                    continue
+                except requests.RequestException as e:
+                    logger.warning("Failed to redeliver webhook delivery %s: %s", delivery_id, e)
+                    continue
+
+                tick_attempted_guids.add(guid_key)
+                new_count = max(in_mem_attempts, persisted_attempts) + 1
+                if isinstance(guid_attempts, dict):
+                    guid_attempts[guid_key] = new_count
+
+                with self._cache_lock:
+                    self._redelivered_delivery_ids[id_cache_key] = True
+                    self._redelivered_delivery_ids.move_to_end(id_cache_key)
+                    while len(self._redelivered_delivery_ids) > MAX_TRACKED_REDELIVERIES:
+                        self._redelivered_delivery_ids.popitem(last=False)
+
+                    self._redelivery_guid_attempts[guid_cache_key] = new_count
+                    self._redelivery_guid_attempts.move_to_end(guid_cache_key)
+                    while len(self._redelivery_guid_attempts) > MAX_TRACKED_REDELIVERIES:
+                        self._redelivery_guid_attempts.popitem(last=False)
+
+                if attempted_ids is not None:
+                    if isinstance(attempted_ids, OrderedDict):
+                        attempted_ids[delivery_id] = True
+                        attempted_ids.move_to_end(delivery_id)
+                        while len(attempted_ids) > MAX_TRACKED_REDELIVERIES:
+                            attempted_ids.popitem(last=False)
+                    else:
+                        if len(attempted_ids) >= MAX_TRACKED_REDELIVERIES:
+                            attempted_ids.clear()
+                        attempted_ids.add(delivery_id)
+
+                redelivered.append(delivery_id)
+
+            if reached_older:
+                break
+            links = getattr(response, "links", None)
+            next_link = links.get("next") if isinstance(links, dict) else None
+            next_url = next_link.get("url") if isinstance(next_link, dict) else None
+            if not isinstance(next_url, str) or not next_url.startswith("https://api.github.com/"):
+                break
+            if page_idx == MAX_DELIVERY_PAGES - 1:
+                logger.warning(
+                    "Webhook delivery pagination hit MAX_DELIVERY_PAGES=%d; older deliveries may be skipped",
+                    MAX_DELIVERY_PAGES,
+                )
+                break
+            url = next_url
+            params = None
+
+        self.last_delivery_cutoff = cutoff
         return redelivered
 
     def delete_runner(self, runner_id, org_name=None, repo_name=None, delivery_id=None):
