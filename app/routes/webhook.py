@@ -5,6 +5,8 @@ import logging
 import os
 import secrets
 from flask import Blueprint, request, jsonify
+from google.auth.transport import requests as google_auth_requests
+from google.oauth2 import id_token
 
 from app.services import WebhookService
 from app.services.app_registry import (
@@ -83,12 +85,61 @@ def webhook(app_key=None):
     return jsonify({"status": "ignored"}), 200
 
 
+_VALID_OIDC_ISSUERS = frozenset({"https://accounts.google.com", "accounts.google.com"})
+
+
+def _verify_reconcile_request():
+    """Authorize POST /reconcile via Cloud Scheduler OIDC JWT or optional X-Reconcile-Token fallback."""
+    expected_email = (os.environ.get("RECONCILE_OIDC_EMAIL") or "").strip()
+    expected_audience = (os.environ.get("RECONCILE_OIDC_AUDIENCE") or "").strip()
+    expected_token = (os.environ.get("RECONCILE_TOKEN") or "").strip()
+
+    if bool(expected_email) != bool(expected_audience):
+        logger.error(
+            "Partial OIDC reconcile configuration: both RECONCILE_OIDC_EMAIL and RECONCILE_OIDC_AUDIENCE must be set"
+        )
+    elif expected_email and expected_audience:
+        auth_header = request.headers.get("Authorization", "")
+        if auth_header.startswith("Bearer "):
+            bearer_token = auth_header[7:].strip()
+            if bearer_token:
+                try:
+                    claims = id_token.verify_oauth2_token(
+                        bearer_token,
+                        google_auth_requests.Request(),
+                        audience=expected_audience,
+                    )
+                    issuer = claims.get("iss")
+                    email = claims.get("email")
+                    email_verified = claims.get("email_verified")
+                    if (
+                        issuer in _VALID_OIDC_ISSUERS
+                        and email_verified is True
+                        and isinstance(email, str)
+                        and secrets.compare_digest(email, expected_email)
+                    ):
+                        return True
+                    logger.warning(
+                        "Rejected /reconcile OIDC token (iss=%r, email=%r, verified=%r)",
+                        issuer,
+                        email,
+                        email_verified,
+                    )
+                except Exception as e:
+                    logger.warning("Rejected invalid /reconcile OIDC token: %s", e)
+
+    if expected_token:
+        provided = request.headers.get("X-Reconcile-Token", "")
+        if provided and secrets.compare_digest(provided, expected_token):
+            return True
+
+    return False
+
+
 @webhook_bp.route("/reconcile", methods=["POST"])
 def reconcile():
     """Cloud Scheduler target: process pending ops/retries, redeliver missed webhooks, and sweep."""
-    provided = request.headers.get("X-Reconcile-Token", "")
-    expected = os.environ.get("RECONCILE_TOKEN", "")
-    if not expected or not secrets.compare_digest(provided, expected):
+    if not _verify_reconcile_request():
         return jsonify({"status": "forbidden"}), 403
     force_sweep = request.args.get("force_sweep", "").lower() in ("1", "true", "yes")
     try:

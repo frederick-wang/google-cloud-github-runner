@@ -1,8 +1,22 @@
-import pytest
+import base64
 import os
+import subprocess
+import sys
 import tempfile
-from unittest.mock import Mock, patch, MagicMock
+from unittest.mock import MagicMock, Mock, patch
+
+import pytest
+
+from app.clients.gcloud_client import GCloudClient
 from app.services.config_service import ConfigService
+
+
+def _sm_resp(status_code=200, data=None):
+    resp = Mock()
+    resp.status_code = status_code
+    resp.json.return_value = data or {"name": "projects/test-project/secrets/s/versions/1"}
+    resp.text = str(data or "")
+    return resp
 
 
 @pytest.fixture
@@ -23,29 +37,30 @@ class TestConfigServiceInit:
             'GCP_REGION': 'us-west1',
             'K_SERVICE': 'test-service'
         }):
-            with patch('app.services.config_service.secretmanager.SecretManagerServiceClient') as mock_sm:
-                config = ConfigService()
-                assert config.project_id == 'test-project'
-                assert config.region == 'us-west1'
-                assert config.service_name == 'test-service'
-                assert config.is_cloud_run is True
-                mock_sm.assert_called_once()
+            config = ConfigService()
+            assert config.project_id == 'test-project'
+            assert config.region == 'us-west1'
+            assert config.service_name == 'test-service'
+            assert config.is_cloud_run is True
 
     def test_init_cloud_run_without_project_id(self):
         """Test ConfigService initialization in Cloud Run without project ID."""
         with patch.dict(os.environ, {'K_SERVICE': 'test-service'}, clear=True):
-            with patch('app.services.config_service.secretmanager.SecretManagerServiceClient'):
-                config = ConfigService()
-                assert config.project_id is None
-                assert config.is_cloud_run is True
+            config = ConfigService()
+            assert config.project_id is None
+            assert config.is_cloud_run is True
 
-    def test_init_cloud_run_secret_client_error(self):
-        """Test ConfigService initialization when secret client fails."""
-        with patch.dict(os.environ, {'K_SERVICE': 'test-service', 'GOOGLE_CLOUD_PROJECT': 'test'}, clear=True):
-            with patch('app.services.config_service.secretmanager.SecretManagerServiceClient',
-                       side_effect=Exception("Failed")):
-                config = ConfigService()
-                assert config.is_cloud_run is False
+    def test_create_app_never_loads_grpc_or_secretmanager_sdk(self):
+        """Cold importing and creating the Flask app must not load grpc or google.cloud.secretmanager."""
+        code = (
+            "import sys; "
+            "from app import create_app; "
+            "create_app(); "
+            "assert 'grpc' not in sys.modules, 'grpc was loaded'; "
+            "assert 'google.cloud.secretmanager' not in sys.modules, 'secretmanager SDK was loaded'"
+        )
+        proc = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, check=False)
+        assert proc.returncode == 0, f"Unexpected stdout={proc.stdout!r} stderr={proc.stderr!r}"
 
     def test_init_local_mode(self):
         """Test ConfigService initialization in local mode."""
@@ -57,23 +72,24 @@ class TestConfigServiceInit:
 
 class TestStoreGitHubAppId:
     def test_store_app_id_cloud(self):
-        """Test storing app ID in cloud mode."""
+        """Test storing app ID in cloud mode via Secret Manager REST."""
         with patch.dict(os.environ, {
             'GOOGLE_CLOUD_PROJECT': 'test-project',
             'K_SERVICE': 'test-service'
         }):
-            with patch('app.services.config_service.secretmanager.SecretManagerServiceClient') as mock_sm:
-                mock_client = Mock()
-                mock_sm.return_value = mock_client
+            session = Mock()
+            session.request.return_value = _sm_resp(200)
+            with patch.object(GCloudClient, '_get_session', return_value=session):
                 config = ConfigService()
-
                 result = config.store_github_app_id('123456')
 
                 assert result is True
-                mock_client.add_secret_version.assert_called_once()
-                call_args = mock_client.add_secret_version.call_args[1]['request']
-                assert call_args['parent'] == 'projects/test-project/secrets/github-app-id'
-                assert call_args['payload']['data'] == b'123456'
+                session.request.assert_called_once()
+                method, url = session.request.call_args.args[:2]
+                assert method == "POST"
+                assert url == "https://secretmanager.googleapis.com/v1/projects/test-project/secrets/github-app-id:addVersion"
+                payload = session.request.call_args.kwargs["json"]["payload"]["data"]
+                assert base64.b64decode(payload) == b"123456"
 
     def test_store_app_id_local(self, temp_env_file):
         """Test storing app ID in local mode."""
@@ -86,39 +102,37 @@ class TestStoreGitHubAppId:
                 mock_update.assert_called_once_with('GITHUB_APP_ID', '123456')
 
     def test_store_app_id_cloud_error(self):
-        """Test storing app ID in cloud mode with error."""
+        """Test storing app ID in cloud mode with HTTP error."""
         with patch.dict(os.environ, {
             'GOOGLE_CLOUD_PROJECT': 'test-project',
             'K_SERVICE': 'test-service'
         }):
-            with patch('app.services.config_service.secretmanager.SecretManagerServiceClient') as mock_sm:
-                mock_client = Mock()
-                mock_client.add_secret_version.side_effect = Exception("Secret error")
-                mock_sm.return_value = mock_client
+            session = Mock()
+            session.request.return_value = _sm_resp(500, {"error": "backend"})
+            with patch.object(GCloudClient, '_get_session', return_value=session):
                 config = ConfigService()
 
-                with pytest.raises(Exception):
+                with pytest.raises(RuntimeError, match="HTTP 500"):
                     config.store_github_app_id('123456')
 
 
 class TestStoreGitHubInstallationId:
     def test_store_installation_id_cloud(self):
-        """Test storing installation ID in cloud mode."""
+        """Test storing installation ID in cloud mode via Secret Manager REST."""
         with patch.dict(os.environ, {
             'GOOGLE_CLOUD_PROJECT': 'test-project',
             'K_SERVICE': 'test-service'
         }):
-            with patch('app.services.config_service.secretmanager.SecretManagerServiceClient') as mock_sm:
-                mock_client = Mock()
-                mock_sm.return_value = mock_client
+            session = Mock()
+            session.request.return_value = _sm_resp(200)
+            with patch.object(GCloudClient, '_get_session', return_value=session):
                 config = ConfigService()
-
                 result = config.store_github_installation_id('987654')
 
                 assert result is True
-                mock_client.add_secret_version.assert_called_once()
-                call_args = mock_client.add_secret_version.call_args[1]['request']
-                assert call_args['parent'] == 'projects/test-project/secrets/github-installation-id'
+                assert session.request.call_args.args[1].endswith(
+                    "/projects/test-project/secrets/github-installation-id:addVersion"
+                )
 
     def test_store_installation_id_local(self):
         """Test storing installation ID in local mode."""
@@ -145,10 +159,9 @@ class TestStoreGitHubInstallationId:
             'GOOGLE_CLOUD_PROJECT': 'test-project',
             'K_SERVICE': 'test-service'
         }):
-            with patch('app.services.config_service.secretmanager.SecretManagerServiceClient') as mock_sm:
-                mock_client = Mock()
-                mock_client.add_secret_version.side_effect = Exception("Secret error")
-                mock_sm.return_value = mock_client
+            session = Mock()
+            session.request.side_effect = Exception("Secret error")
+            with patch.object(GCloudClient, '_get_session', return_value=session):
                 config = ConfigService()
 
                 with pytest.raises(Exception):
@@ -157,20 +170,21 @@ class TestStoreGitHubInstallationId:
 
 class TestStoreGitHubPrivateKey:
     def test_store_private_key_cloud(self):
-        """Test storing private key in cloud mode."""
+        """Test storing private key in cloud mode via Secret Manager REST."""
         with patch.dict(os.environ, {
             'GOOGLE_CLOUD_PROJECT': 'test-project',
             'K_SERVICE': 'test-service'
         }):
-            with patch('app.services.config_service.secretmanager.SecretManagerServiceClient') as mock_sm:
-                mock_client = Mock()
-                mock_sm.return_value = mock_client
+            session = Mock()
+            session.request.return_value = _sm_resp(200)
+            with patch.object(GCloudClient, '_get_session', return_value=session):
                 config = ConfigService()
-
                 result = config.store_github_private_key('-----BEGIN PRIVATE KEY-----\ntest\n-----END PRIVATE KEY-----')
 
                 assert result is True
-                mock_client.add_secret_version.assert_called_once()
+                assert session.request.call_args.args[1].endswith(
+                    "/projects/test-project/secrets/github-private-key:addVersion"
+                )
 
     def test_store_private_key_local(self):
         """Test storing private key in local mode."""
@@ -205,10 +219,9 @@ class TestStoreGitHubPrivateKey:
             'GOOGLE_CLOUD_PROJECT': 'test-project',
             'K_SERVICE': 'test-service'
         }):
-            with patch('app.services.config_service.secretmanager.SecretManagerServiceClient') as mock_sm:
-                mock_client = Mock()
-                mock_client.add_secret_version.side_effect = Exception("Secret error")
-                mock_sm.return_value = mock_client
+            session = Mock()
+            session.request.side_effect = Exception("Secret error")
+            with patch.object(GCloudClient, '_get_session', return_value=session):
                 config = ConfigService()
 
                 with pytest.raises(Exception):
@@ -217,22 +230,21 @@ class TestStoreGitHubPrivateKey:
 
 class TestStoreGitHubWebhookSecret:
     def test_store_webhook_secret_cloud(self):
-        """Test storing webhook secret in cloud mode."""
+        """Test storing webhook secret in cloud mode via Secret Manager REST."""
         with patch.dict(os.environ, {
             'GOOGLE_CLOUD_PROJECT': 'test-project',
             'K_SERVICE': 'test-service'
         }):
-            with patch('app.services.config_service.secretmanager.SecretManagerServiceClient') as mock_sm:
-                mock_client = Mock()
-                mock_sm.return_value = mock_client
+            session = Mock()
+            session.request.return_value = _sm_resp(200)
+            with patch.object(GCloudClient, '_get_session', return_value=session):
                 config = ConfigService()
-
                 result = config.store_github_webhook_secret('my-secret-123')
 
                 assert result is True
-                mock_client.add_secret_version.assert_called_once()
-                call_args = mock_client.add_secret_version.call_args[1]['request']
-                assert call_args['parent'] == 'projects/test-project/secrets/github-webhook-secret'
+                assert session.request.call_args.args[1].endswith(
+                    "/projects/test-project/secrets/github-webhook-secret:addVersion"
+                )
 
     def test_store_webhook_secret_local(self):
         """Test storing webhook secret in local mode."""
@@ -250,10 +262,9 @@ class TestStoreGitHubWebhookSecret:
             'GOOGLE_CLOUD_PROJECT': 'test-project',
             'K_SERVICE': 'test-service'
         }):
-            with patch('app.services.config_service.secretmanager.SecretManagerServiceClient') as mock_sm:
-                mock_client = Mock()
-                mock_client.add_secret_version.side_effect = Exception("Secret error")
-                mock_sm.return_value = mock_client
+            session = Mock()
+            session.request.side_effect = Exception("Secret error")
+            with patch.object(GCloudClient, '_get_session', return_value=session):
                 config = ConfigService()
 
                 with pytest.raises(Exception):
@@ -346,14 +357,13 @@ class TestIsConfigured:
             'GITHUB_INSTALLATION_ID': '987654',
             'GITHUB_PRIVATE_KEY': 'actual-key-content'
         }):
-            with patch('app.services.config_service.secretmanager.SecretManagerServiceClient'):
-                config = ConfigService()
-                result = config.is_configured()
+            config = ConfigService()
+            result = config.is_configured()
 
-                assert result['is_configured'] is True
-                assert result['app_id'] == '123456'
-                assert result['installation_id'] == '987654'
-                assert result['has_private_key'] is True
+            assert result['is_configured'] is True
+            assert result['app_id'] == '123456'
+            assert result['installation_id'] == '987654'
+            assert result['has_private_key'] is True
 
     def test_is_configured_cloud_run_incomplete(self):
         """Test is_configured in Cloud Run with incomplete config."""
@@ -363,12 +373,11 @@ class TestIsConfigured:
             'GITHUB_APP_ID': '123456',
             'GITHUB_PRIVATE_KEY': 'initial-value'
         }):
-            with patch('app.services.config_service.secretmanager.SecretManagerServiceClient'):
-                config = ConfigService()
-                result = config.is_configured()
+            config = ConfigService()
+            result = config.is_configured()
 
-                assert result['is_configured'] is False
-                assert result['has_private_key'] is False
+            assert result['is_configured'] is False
+            assert result['has_private_key'] is False
 
     def test_is_configured_local_complete(self, temp_env_file):
         """Test is_configured in local mode with all config."""

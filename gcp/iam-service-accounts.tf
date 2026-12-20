@@ -70,3 +70,20 @@ resource "time_sleep" "wait_for_service_account_cloud_build" {
   ]
   create_duration = "30s"
 }
+
+data "google_project" "current" {
+  project_id = module.project.project_id
+}
+
+# Service Account for Cloud Scheduler (/reconcile OIDC invoker)
+module "service-account-cloud-scheduler-reconcile" {
+  source       = "git::https://github.com/GoogleCloudPlatform/cloud-foundation-fabric//modules/iam-service-account?ref=v53.0.0"
+  project_id   = module.project.project_id
+  name         = "github-runner-scheduler"
+  display_name = "Cloud Scheduler - Reconcile OIDC invoker (Terraform managed)"
+  iam = {
+    "roles/iam.serviceAccountTokenCreator" = [
+      "serviceAccount:service-${data.google_project.current.number}@gcp-sa-cloudscheduler.iam.gserviceaccount.com"
+    ]
+  }
+}

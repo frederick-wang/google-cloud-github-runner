@@ -402,3 +402,76 @@ class TestWebhookDeliveryIdLogging:
             headers={'X-GitHub-Event': 'workflow_job', 'X-GitHub-Delivery': 'deliv-500'},
         )
         assert response.status_code == 500
+
+
+class TestReconcileOidcAuth:
+    @patch('app.routes.webhook.WebhookService')
+    @patch('app.routes.webhook.id_token.verify_oauth2_token')
+    def test_reconcile_oidc_valid_wrong_email_wrong_audience_and_missing(
+        self, mock_verify_oidc, mock_ws_cls, client, monkeypatch
+    ):
+        monkeypatch.setenv('RECONCILE_OIDC_EMAIL', 'github-runner-scheduler@example-proj.iam.gserviceaccount.com')
+        monkeypatch.setenv('RECONCILE_OIDC_AUDIENCE', 'https://runner.example.com/reconcile')
+        monkeypatch.delenv('RECONCILE_TOKEN', raising=False)
+        mock_ws_cls.return_value.reconcile_queued_jobs.return_value = ['gcp-runner-1']
+
+        # Missing Authorization header -> 403
+        assert client.post('/reconcile').status_code == 403
+
+        # Valid OIDC JWT matching email, email_verified, iss, and audience -> 200
+        mock_verify_oidc.return_value = {
+            'iss': 'https://accounts.google.com',
+            'email': 'github-runner-scheduler@example-proj.iam.gserviceaccount.com',
+            'email_verified': True,
+        }
+        r_ok = client.post('/reconcile', headers={'Authorization': 'Bearer valid-jwt'})
+        assert r_ok.status_code == 200
+        assert r_ok.json == {'status': 'ok', 'created': ['gcp-runner-1']}
+        assert mock_verify_oidc.call_args.kwargs['audience'] == 'https://runner.example.com/reconcile'
+
+        # Wrong email -> 403
+        mock_verify_oidc.return_value = {
+            'iss': 'https://accounts.google.com',
+            'email': 'attacker@other.iam.gserviceaccount.com',
+            'email_verified': True,
+        }
+        assert client.post('/reconcile', headers={'Authorization': 'Bearer wrong-email'}).status_code == 403
+
+        # Unverified email -> 403
+        mock_verify_oidc.return_value = {
+            'iss': 'https://accounts.google.com',
+            'email': 'github-runner-scheduler@example-proj.iam.gserviceaccount.com',
+            'email_verified': False,
+        }
+        assert client.post('/reconcile', headers={'Authorization': 'Bearer unverified'}).status_code == 403
+
+        # Wrong issuer -> 403
+        mock_verify_oidc.return_value = {
+            'iss': 'https://evil.example.com',
+            'email': 'github-runner-scheduler@example-proj.iam.gserviceaccount.com',
+            'email_verified': True,
+        }
+        assert client.post('/reconcile', headers={'Authorization': 'Bearer bad-iss'}).status_code == 403
+
+        # Wrong audience / invalid signature (ValueError from verify_oauth2_token) -> 403
+        mock_verify_oidc.side_effect = ValueError('Wrong recipient')
+        assert client.post('/reconcile', headers={'Authorization': 'Bearer wrong-aud'}).status_code == 403
+
+    @patch('app.routes.webhook.WebhookService')
+    @patch('app.routes.webhook.id_token.verify_oauth2_token')
+    def test_reconcile_partial_oidc_fails_closed_and_token_fallback_works(
+        self, mock_verify_oidc, mock_ws_cls, client, monkeypatch
+    ):
+        mock_ws_cls.return_value.reconcile_queued_jobs.return_value = []
+        # Partial OIDC config (email set, audience unset) fails closed without calling verify_oauth2_token.
+        monkeypatch.setenv('RECONCILE_OIDC_EMAIL', 'github-runner-scheduler@example-proj.iam.gserviceaccount.com')
+        monkeypatch.delenv('RECONCILE_OIDC_AUDIENCE', raising=False)
+        monkeypatch.setenv('RECONCILE_TOKEN', 'fallback-secret-token')
+
+        assert client.post('/reconcile', headers={'Authorization': 'Bearer some-jwt'}).status_code == 403
+        mock_verify_oidc.assert_not_called()
+
+        # Explicit X-Reconcile-Token fallback succeeds when configured.
+        r_tok = client.post('/reconcile', headers={'X-Reconcile-Token': 'fallback-secret-token'})
+        assert r_tok.status_code == 200
+        assert client.post('/reconcile', headers={'X-Reconcile-Token': 'wrong-token'}).status_code == 403
