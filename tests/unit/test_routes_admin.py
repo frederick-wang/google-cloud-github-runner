@@ -785,3 +785,208 @@ class TestAdminPoolAndInstanceOperations:
             html,
             re.S,
         )
+
+    @patch("app.routes.admin.GCloudClient")
+    def test_save_pools_blocks_removing_zone_with_active_vm_inflight_or_list_error(
+        self, mock_gc_cls, client, monkeypatch, tmp_path
+    ):
+        monkeypatch.setenv("ADMIN_PASSWORD", "strong-admin-password-123")
+        monkeypatch.setenv("POOL_CONFIG_PATH", str(tmp_path))
+        monkeypatch.setenv("GOOGLE_CLOUD_PROJECT", "example-ctrl")
+
+        store = PoolStore(local_path=str(tmp_path))
+        gen = store.save_config(
+            {
+                "analytics_firestore_enabled": False,
+                "pools": [
+                    {
+                        "key": "p1",
+                        "project_id": "example-proj-1",
+                        "zones": ["asia-east2-a", "asia-east2-b"],
+                        "weight": 100,
+                        "enabled": True,
+                    }
+                ],
+            }
+        )
+        csrf, _ = _login(client)
+
+        # Case 1: Active VM in removed zone blocks save.
+        mock_gc_cls.return_value.list_runner_instances.return_value = [
+            {"name": "gcp-runner-p1-1111222233334444", "status": "RUNNING"}
+        ]
+        resp_vm = client.post(
+            "/admin/pools/save",
+            data={
+                "csrf_token": csrf,
+                "expected_generation": gen,
+                "weight_p1": "100",
+                "zones_p1": "asia-east2-a",
+                "templates_p1": "",
+            },
+        )
+        assert resp_vm.status_code == 302
+        assert store.get_pool("p1", bypass_cache=True).zones == ["asia-east2-a", "asia-east2-b"]
+
+        # Case 2: GCE list error fails closed.
+        mock_gc_cls.return_value.list_runner_instances.side_effect = RuntimeError("compute 503")
+        resp_err = client.post(
+            "/admin/pools/save",
+            data={
+                "csrf_token": csrf,
+                "expected_generation": gen,
+                "weight_p1": "100",
+                "zones_p1": "asia-east2-a",
+                "templates_p1": "",
+            },
+        )
+        assert resp_err.status_code == 302
+        assert store.get_pool("p1", bypass_cache=True).zones == ["asia-east2-a", "asia-east2-b"]
+
+        # Case 3: Inflight op in removed zone blocks save without even needing live VMs.
+        mock_gc_cls.return_value.list_runner_instances.side_effect = None
+        mock_gc_cls.return_value.list_runner_instances.return_value = []
+        store.save_pending(
+            {
+                "inflight_ops": [
+                    {"op_name": "op-z", "pool_key": "p1", "project_id": "example-proj-1", "zone": "asia-east2-b"}
+                ],
+                "queued_retries": [],
+                "last_delivery_check_ts": 0,
+                "last_full_sweep_ts": 0,
+            }
+        )
+        resp_op = client.post(
+            "/admin/pools/save",
+            data={
+                "csrf_token": csrf,
+                "expected_generation": gen,
+                "weight_p1": "100",
+                "zones_p1": "asia-east2-a",
+                "templates_p1": "",
+            },
+        )
+        assert resp_op.status_code == 302
+        assert store.get_pool("p1", bypass_cache=True).zones == ["asia-east2-a", "asia-east2-b"]
+
+        # Case 4: Once drained, removing the zone succeeds.
+        store.save_pending({"inflight_ops": [], "queued_retries": []})
+        resp_ok = client.post(
+            "/admin/pools/save",
+            data={
+                "csrf_token": csrf,
+                "expected_generation": gen,
+                "weight_p1": "100",
+                "zones_p1": "asia-east2-a",
+                "templates_p1": "",
+            },
+        )
+        assert resp_ok.status_code == 302
+        assert store.get_pool("p1", bypass_cache=True).zones == ["asia-east2-a"]
+
+    @patch("app.routes.admin.remove_github_app_from_secret")
+    @patch("app.routes.admin.GCloudClient")
+    def test_remove_github_app_guards_live_gha_app_vms_and_ignores_legacy_unlabeled(
+        self, mock_gc_cls, mock_remove_app, client, monkeypatch, tmp_path
+    ):
+        monkeypatch.setenv("ADMIN_PASSWORD", "strong-admin-password-123")
+        monkeypatch.setenv("POOL_CONFIG_PATH", str(tmp_path))
+        monkeypatch.setenv("GOOGLE_CLOUD_PROJECT", "example-ctrl")
+        monkeypatch.setenv("GITHUB_APPS_SECRET", "github-apps-json")
+
+        store = PoolStore(local_path=str(tmp_path))
+        store.save_config(
+            {
+                "analytics_firestore_enabled": False,
+                "pools": [
+                    {"key": "p1", "project_id": "example-proj-1", "zones": ["asia-east2-a"], "weight": 100, "enabled": True}
+                ],
+            }
+        )
+        store.save_pending({"inflight_ops": [], "queued_retries": []})
+        csrf, _ = _login(client)
+
+        # Live VM with matching gha-app label blocks removal with an active-VM flash message.
+        mock_gc_cls.return_value.list_runner_instances.return_value = [
+            {"name": "gcp-runner-p1-1", "labels": {"gha-app": "org_two"}}
+        ]
+        r_blocked = client.post("/admin/apps/org_two/remove?lang=en", data={"csrf_token": csrf})
+        assert r_blocked.status_code == 302
+        mock_remove_app.assert_not_called()
+        with client.session_transaction() as sess:
+            flashes = sess.get("_flashes") or []
+        assert any("active runner VMs" in msg for _, msg in flashes)
+
+        # Listing failure fails closed.
+        mock_gc_cls.return_value.list_runner_instances.side_effect = RuntimeError("timeout")
+        r_err = client.post("/admin/apps/org_two/remove", data={"csrf_token": csrf})
+        assert r_err.status_code == 302
+        mock_remove_app.assert_not_called()
+
+        # Unlabeled legacy VM and VM for a different app do NOT block removal.
+        mock_gc_cls.return_value.list_runner_instances.side_effect = None
+        mock_gc_cls.return_value.list_runner_instances.return_value = [
+            {"name": "gcp-runner-legacy-1", "labels": {"gha-runner": "gcp-std"}},
+            {"name": "gcp-runner-p1-2", "labels": {"gha-app": "other-app"}},
+        ]
+        r_ok = client.post("/admin/apps/org_two/remove", data={"csrf_token": csrf})
+        assert r_ok.status_code == 302
+        mock_remove_app.assert_called_once_with("org_two")
+
+    @patch("app.routes.admin.WebhookService")
+    def test_trigger_reconcile_passes_bounded_duration(self, mock_ws_cls, client, monkeypatch, tmp_path):
+        monkeypatch.setenv("ADMIN_PASSWORD", "strong-admin-password-123")
+        monkeypatch.setenv("POOL_CONFIG_PATH", str(tmp_path))
+        monkeypatch.setenv("GOOGLE_CLOUD_PROJECT", "example-ctrl")
+        mock_ws_cls.return_value.reconcile_queued_jobs.return_value = []
+        csrf, _ = _login(client)
+
+        resp = client.post("/admin/reconcile", data={"csrf_token": csrf})
+        assert resp.status_code == 302
+        mock_ws_cls.return_value.reconcile_queued_jobs.assert_called_once_with(
+            force_sweep=True, max_duration_seconds=25.0
+        )
+
+    @patch("app.routes.admin.GCloudClient")
+    def test_remove_pool_route_archives_first_blocks_on_pending_then_removes(
+        self, mock_gc_cls, client, monkeypatch, tmp_path
+    ):
+        monkeypatch.setenv("ADMIN_PASSWORD", "strong-admin-password-123")
+        monkeypatch.setenv("POOL_CONFIG_PATH", str(tmp_path))
+        monkeypatch.setenv("GOOGLE_CLOUD_PROJECT", "example-ctrl")
+
+        store = PoolStore(local_path=str(tmp_path))
+        store.save_config(
+            {
+                "analytics_firestore_enabled": False,
+                "pools": [
+                    {"key": "p1", "project_id": "example-proj-1", "zones": ["asia-east2-a"], "weight": 100, "enabled": True}
+                ],
+            }
+        )
+        store.save_pending({"inflight_ops": [], "queued_retries": []})
+        mock_gc_cls.return_value.list_runner_instances.return_value = []
+        csrf, _ = _login(client)
+
+        # First POST archives an active pool even when 0 VMs are running.
+        r1 = client.post("/admin/pools/p1/remove", data={"csrf_token": csrf})
+        assert r1.status_code == 302
+        p1 = store.get_pool("p1", bypass_cache=True)
+        assert p1 is not None and p1.archived is True and p1.enabled is False
+
+        # While an inflight op references the pool, second POST keeps it archived.
+        store.save_pending(
+            {
+                "inflight_ops": [{"op_name": "op-1", "pool_key": "p1", "project_id": "example-proj-1"}],
+                "queued_retries": [],
+            }
+        )
+        r2 = client.post("/admin/pools/p1/remove", data={"csrf_token": csrf})
+        assert r2.status_code == 302
+        assert store.get_pool("p1", bypass_cache=True) is not None
+
+        # Once drained, removing the archived pool hard-deletes it.
+        store.save_pending({"inflight_ops": [], "queued_retries": []})
+        r3 = client.post("/admin/pools/p1/remove", data={"csrf_token": csrf})
+        assert r3.status_code == 302
+        assert store.get_pool("p1", bypass_cache=True) is None

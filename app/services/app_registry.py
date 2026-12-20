@@ -287,6 +287,7 @@ def _mutate_apps_secret_locked(project_id, secret_name, mutator_fn):
                 time.sleep(0.05 * (attempt + 1))
 
     new_version = prev_version
+    pointer_published = False
     try:
         try:
             existing = _read_apps_from_secret_manager(project_id, secret_name, version=prev_version)
@@ -311,6 +312,22 @@ def _mutate_apps_secret_locked(project_id, secret_name, mutator_fn):
         parsed_ver = _extract_version_id(resp.json())
         if parsed_ver:
             new_version = parsed_ver
+        elif store.is_persistent and lock_gen is not None:
+            invalidate_apps_cache()
+            raise RuntimeError("Secret Manager addVersion response missing numeric version")
+
+        if store.is_persistent and lock_gen is not None:
+            try:
+                _write_apps_meta(
+                    store,
+                    {"secret_version": new_version if str(new_version).isdigit() else "", "lock_until": 0},
+                    expected_generation=lock_gen,
+                )
+                pointer_published = True
+            except Exception as e:
+                invalidate_apps_cache()
+                logger.error("Failed to publish apps_meta.json version %s: %s", new_version, e)
+                raise RuntimeError(f"Failed to publish GitHub Apps version {new_version} to apps_meta.json: {e}") from e
 
         with _apps_cache_lock:
             _apps_cache["key"] = (project_id, secret_name)
@@ -321,11 +338,11 @@ def _mutate_apps_secret_locked(project_id, secret_name, mutator_fn):
 
         return validated
     finally:
-        if store.is_persistent and lock_gen is not None:
+        if store.is_persistent and lock_gen is not None and not pointer_published:
             try:
                 _write_apps_meta(
                     store,
-                    {"secret_version": new_version if str(new_version).isdigit() else "", "lock_until": 0},
+                    {"secret_version": prev_version if str(prev_version).isdigit() else "", "lock_until": 0},
                     expected_generation=lock_gen,
                 )
             except Exception as e:

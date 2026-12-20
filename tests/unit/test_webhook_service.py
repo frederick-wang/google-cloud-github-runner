@@ -1445,3 +1445,115 @@ class TestPendingMergeDedupeAndFailures:
         service._process_pending_state({"default": mock_gh_class.return_value}, mock_gh_class.return_value, time.time())
         pending_after, _ = store.load_pending()
         assert len(pending_after["queued_retries"]) == 1
+
+    @patch("app.services.webhook_service.load_github_apps")
+    @patch("app.services.webhook_service.build_github_client")
+    @patch("app.services.webhook_service.GCloudClient")
+    @patch("app.services.webhook_service.GitHubClient")
+    def test_reconcile_bounded_duration_uses_nonblocking_spawns_and_preserves_unprocessed_retries(
+        self, mock_gh_class, mock_gc_class, mock_build_gh, mock_load_apps, tmp_path
+    ):
+        from app.services.app_registry import GitHubAppConfig
+        from app.services.pool_service import PoolStore
+        import time
+
+        store = PoolStore(local_path=str(tmp_path))
+        store.save_config(
+            {
+                "pools": [
+                    {
+                        "key": "p1",
+                        "project_id": "example-p1",
+                        "zones": ["us-central1-a"],
+                        "weight": 100,
+                        "enabled": True,
+                    }
+                ]
+            }
+        )
+        now = time.time()
+        store.save_pending(
+            {
+                "inflight_ops": [],
+                "queued_retries": [
+                    {
+                        "template_name": "gcp-mid",
+                        "repo": "owner/repo",
+                        "org": None,
+                        "app_key": "default",
+                        "job_id": 101,
+                        "created_at": now,
+                    },
+                    {
+                        "template_name": "gcp-mid",
+                        "repo": "owner/repo",
+                        "org": None,
+                        "app_key": "default",
+                        "job_id": 102,
+                        "created_at": now,
+                    },
+                ],
+                "last_delivery_check_ts": now,
+                "last_full_sweep_ts": now,
+            }
+        )
+        mock_load_apps.return_value = [
+            GitHubAppConfig(
+                key="default",
+                app_id="1",
+                installation_id="2",
+                private_key="PEM",
+                webhook_secret="S",
+            )
+        ]
+        gh = Mock()
+        gh.get_job_status.return_value = "queued"
+        gh.list_runner_jobs_snapshot.return_value = {"queued": [], "in_progress_counts": {}}
+        mock_build_gh.return_value = gh
+
+        service = WebhookService(pool_store=store)
+        seen_wait_flags = []
+
+        def _fake_spawn(*args, **kwargs):
+            seen_wait_flags.append(kwargs.get("wait_for_operation"))
+            return "gcp-runner-p1-1111222233334444"
+
+        service._handle_queued_job = Mock(side_effect=_fake_spawn)
+
+        # Zero budget immediately stops retry processing and preserves both queued retries untouched.
+        created_expired = service.reconcile_queued_jobs(force_sweep=True, max_duration_seconds=0.0)
+        assert created_expired == []
+        pending_expired, _ = store.load_pending()
+        assert [r["job_id"] for r in pending_expired["queued_retries"]] == [101, 102]
+
+        # Positive bounded budget runs retries with wait_for_operation=False (non-blocking).
+        created_bounded = service.reconcile_queued_jobs(force_sweep=False, max_duration_seconds=25.0)
+        assert len(created_bounded) == 2
+        assert seen_wait_flags == [False, False]
+        pending_after, _ = store.load_pending()
+        assert pending_after["queued_retries"] == []
+
+        # Bounded sweep also uses wait_for_operation=False and skips listing when already expired.
+        seen_wait_flags.clear()
+        gh.list_runner_jobs_snapshot.return_value = {
+            "queued": [
+                {
+                    "template": "gcp-mid",
+                    "repo": "owner/repo",
+                    "org": None,
+                    "job_id": 201,
+                    "run_id": 301,
+                    "job_url": "",
+                    "created_at": "2020-01-01T00:00:00Z",
+                }
+            ],
+            "in_progress_counts": {},
+        }
+        mock_gc_class.return_value.list_runner_status_counts.return_value = ({}, {})
+
+        assert service._sweep_single_app(gh, app_key="default", deadline=time.monotonic() - 1.0) == []
+        gh.list_runner_jobs_snapshot.assert_not_called()
+
+        spawned_sweep = service._sweep_single_app(gh, app_key="default", deadline=time.monotonic() + 25.0)
+        assert len(spawned_sweep) == 1
+        assert seen_wait_flags == [False]

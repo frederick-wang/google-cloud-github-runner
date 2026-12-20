@@ -244,7 +244,7 @@
                                         data-i18n="{{ 'btn.resume' if needs_resume else 'btn.pause' }}"
                                         data-tip="{{ 'tip.pool_resume' if needs_resume else 'tip.pool_pause' }}"
                                         data-vars='{{ {"key": row.pool.key} | tojson }}'>{{ t('btn.resume' if needs_resume else 'btn.pause') }}</button>
-                                    {% set archiving = row.vm_count > 0 %}
+                                    {% set archiving = (not row.pool.archived) or (row.vm_count > 0) %}
                                     <button type="submit" formaction="{{ url_for('admin.remove_pool', key=row.pool.key) }}"
                                         formnovalidate
                                         class="btn-link btn-danger-link"

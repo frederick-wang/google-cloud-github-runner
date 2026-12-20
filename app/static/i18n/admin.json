@@ -1945,6 +1945,15 @@
       "ja": "保留中の操作があるため GitHub アプリ {key} を削除できません",
       "ar": "لا يمكن إزالة {key} لوجود عمليات قيد الانتظار"
     },
+    "flash.app_active_vms_block": {
+      "zh": "GitHub 应用 {key} 仍有运行中的 Runner VM，暂不可移除",
+      "en": "Cannot remove GitHub App {key} while active runner VMs exist",
+      "fr": "Impossible de retirer {key} tant que des VM runner actives existent",
+      "ru": "Нельзя удалить {key}, пока есть активные ВМ раннеров",
+      "es": "No se puede eliminar {key} mientras existan VMs runner activas",
+      "ja": "稼働中の Runner VM があるため GitHub アプリ {key} を削除できません",
+      "ar": "لا يمكن إزالة {key} لوجود أجهزة runner نشطة"
+    },
     "flash.updated_pool": {
       "zh": "已更新工作池 {key}",
       "en": "Updated {key}",

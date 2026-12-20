@@ -11,8 +11,8 @@ def create_app():
     """Application factory pattern for creating Flask app."""
     app = Flask(__name__, template_folder='templates')
 
-    # Configure secret key for sessions (treat empty env string as unset)
-    app.config['SECRET_KEY'] = os.environ.get('SECRET_KEY') or secrets.token_hex(32)
+    # Configure secret key for sessions (treat empty or whitespace env string as unset)
+    app.config['SECRET_KEY'] = (os.environ.get('SECRET_KEY') or '').strip() or secrets.token_hex(32)
 
     # Disable debug mode in production
     app.config['DEBUG'] = False

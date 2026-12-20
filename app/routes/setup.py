@@ -4,6 +4,7 @@ Routes for the GitHub App setup process.
 import logging
 import os
 import secrets
+import signal
 from flask import Blueprint, request, render_template, redirect, Response
 from app.services import GitHubService, ConfigService
 
@@ -13,9 +14,14 @@ setup_bp = Blueprint('setup', __name__, url_prefix='/setup')
 
 
 def check_auth(username, password):
-    """Check if username/password combination is valid using timing-safe comparison."""
+    """Check if username/password combination is valid using timing-safe comparison.
+
+    Fails closed when SETUP_PASSWORD is unset or empty (never falls back to project ID).
+    """
     expected_username = os.environ.get('SETUP_USERNAME', 'cloud')
-    expected_password = os.environ.get('SETUP_PASSWORD') or os.environ.get('GOOGLE_CLOUD_PROJECT', '')
+    expected_password = (os.environ.get('SETUP_PASSWORD') or '').strip()
+    if not expected_password or username is None or password is None:
+        return False
 
     # Use secrets.compare_digest for timing-safe comparison
     username_match = secrets.compare_digest(username, expected_username)
@@ -36,6 +42,9 @@ def authenticate():
 @setup_bp.before_request
 def check_if_configured():
     """Check authentication and if GitHub App is already configured before processing setup requests."""
+    if not (os.environ.get('SETUP_PASSWORD') or '').strip():
+        return Response('Setup is disabled: SETUP_PASSWORD is not configured', 503)
+
     # Check authentication first
     auth = request.authorization
     if not auth or not check_auth(auth.username, auth.password):
@@ -119,9 +128,14 @@ def setup_complete():
 
 @setup_bp.route('/trigger-restart', methods=['POST'])
 def trigger_restart():
-    """Crash the application to force Cloud Run to restart the container and reload the environment variables."""
-    logger.warning("Triggering application restart to reload environment variables...")
+    """Terminate the Gunicorn master (or container process) so Cloud Run restarts with fresh secrets."""
+    logger.warning("Triggering container restart to reload environment variables...")
 
-    # Use os._exit(1) to immediately terminate the process
-    # This will cause Cloud Run to restart the container
+    # Gunicorn master runs as PID 1 in Cloud Run (CMD ["gunicorn", "run:app"]) and installs a SIGTERM handler.
+    parent_pid = os.getppid()
+    if parent_pid >= 1:
+        try:
+            os.kill(parent_pid, signal.SIGTERM)
+        except OSError as e:
+            logger.warning("Failed to signal parent process %d: %s", parent_pid, e)
     os._exit(1)

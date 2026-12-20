@@ -1,18 +1,43 @@
 from unittest.mock import patch
 import base64
+import signal
 
 
-def make_basic_auth_headers(username='cloud', password='test-project'):
+def make_basic_auth_headers(username='cloud', password='test-setup-password'):
     """Create HTTP Basic Auth headers."""
     credentials = base64.b64encode(f'{username}:{password}'.encode()).decode()
     return {'Authorization': f'Basic {credentials}'}
 
 
 class TestSetupRoutes:
+    def test_setup_disabled_when_password_unset(self, client, monkeypatch):
+        """Setup fails closed with 503 when SETUP_PASSWORD is unset or whitespace."""
+        monkeypatch.setenv('GOOGLE_CLOUD_PROJECT', 'test-project')
+        monkeypatch.delenv('SETUP_PASSWORD', raising=False)
+
+        resp_unset = client.get('/setup/', headers=make_basic_auth_headers(password='test-project'))
+        assert resp_unset.status_code == 503
+
+        monkeypatch.setenv('SETUP_PASSWORD', '   ')
+        resp_blank = client.get('/setup/', headers=make_basic_auth_headers(password=''))
+        assert resp_blank.status_code == 503
+
+    def test_setup_rejects_project_id_and_empty_password(self, client, monkeypatch):
+        """Configured SETUP_PASSWORD never accepts GOOGLE_CLOUD_PROJECT or empty string."""
+        monkeypatch.setenv('GOOGLE_CLOUD_PROJECT', 'test-project')
+        monkeypatch.setenv('SETUP_PASSWORD', 'real-setup-secret')
+
+        resp_proj = client.get('/setup/', headers=make_basic_auth_headers(password='test-project'))
+        assert resp_proj.status_code == 401
+
+        resp_empty = client.get('/setup/', headers=make_basic_auth_headers(password=''))
+        assert resp_empty.status_code == 401
+
     @patch('app.routes.setup.ConfigService')
     def test_setup_page_loads(self, mock_config_service, client, monkeypatch):
         """Test that setup page loads successfully."""
         monkeypatch.setenv('GOOGLE_CLOUD_PROJECT', 'test-project')
+        monkeypatch.setenv('SETUP_PASSWORD', 'test-setup-password')
         mock_config_instance = mock_config_service.return_value
         mock_config_instance.is_configured.return_value = {
             'is_configured': False,
@@ -32,6 +57,7 @@ class TestSetupRoutes:
     def test_setup_callback_success(self, mock_config_service, mock_exchange, mock_get_installation_url, client, monkeypatch):
         """Test successful setup callback."""
         monkeypatch.setenv('GOOGLE_CLOUD_PROJECT', 'test-project')
+        monkeypatch.setenv('SETUP_PASSWORD', 'test-setup-password')
         mock_exchange.return_value = {
             'id': 12345,
             'pem': 'FAKE_PEM',
@@ -61,6 +87,7 @@ class TestSetupRoutes:
     def test_setup_callback_no_code(self, mock_config_service, client, monkeypatch):
         """Test setup callback without code parameter."""
         monkeypatch.setenv('GOOGLE_CLOUD_PROJECT', 'test-project')
+        monkeypatch.setenv('SETUP_PASSWORD', 'test-setup-password')
         mock_config_instance = mock_config_service.return_value
         mock_config_instance.is_configured.return_value = {
             'is_configured': False,
@@ -78,6 +105,7 @@ class TestSetupRoutes:
     def test_setup_complete(self, mock_config_service, client, monkeypatch):
         """Test setup complete endpoint."""
         monkeypatch.setenv('GOOGLE_CLOUD_PROJECT', 'test-project')
+        monkeypatch.setenv('SETUP_PASSWORD', 'test-setup-password')
         mock_config_instance = mock_config_service.return_value
         mock_config_instance.is_configured.return_value = {
             'is_configured': False,
@@ -97,6 +125,7 @@ class TestSetupRoutes:
     def test_setup_complete_no_installation_id(self, mock_config_service, client, monkeypatch):
         """Test setup complete without installation_id."""
         monkeypatch.setenv('GOOGLE_CLOUD_PROJECT', 'test-project')
+        monkeypatch.setenv('SETUP_PASSWORD', 'test-setup-password')
         mock_config_instance = mock_config_service.return_value
         mock_config_instance.is_configured.return_value = {
             'is_configured': False,
@@ -114,6 +143,7 @@ class TestSetupRoutes:
     def test_setup_page_already_configured(self, mock_config_service, client, monkeypatch):
         """Test that setup page redirects when already configured."""
         monkeypatch.setenv('GOOGLE_CLOUD_PROJECT', 'test-project')
+        monkeypatch.setenv('SETUP_PASSWORD', 'test-setup-password')
         mock_config_instance = mock_config_service.return_value
         mock_config_instance.is_configured.return_value = {
             'is_configured': True,
@@ -132,6 +162,7 @@ class TestSetupRoutes:
     def test_setup_callback_already_configured(self, mock_config_service, mock_exchange, client, monkeypatch):
         """Test that setup callback blocks when already configured."""
         monkeypatch.setenv('GOOGLE_CLOUD_PROJECT', 'test-project')
+        monkeypatch.setenv('SETUP_PASSWORD', 'test-setup-password')
         mock_config_instance = mock_config_service.return_value
         mock_config_instance.is_configured.return_value = {
             'is_configured': True,
@@ -151,6 +182,7 @@ class TestSetupRoutes:
     def test_setup_callback_store_config_error(self, mock_config_service, mock_exchange, client, monkeypatch):
         """Test setup callback when storing config fails."""
         monkeypatch.setenv('GOOGLE_CLOUD_PROJECT', 'test-project')
+        monkeypatch.setenv('SETUP_PASSWORD', 'test-setup-password')
         mock_exchange.return_value = {
             'id': 12345,
             'pem': 'FAKE_PEM',
@@ -178,6 +210,7 @@ class TestSetupRoutes:
     def test_setup_callback_no_app_slug(self, mock_config_service, mock_exchange, mock_get_url, client, monkeypatch):
         """Test setup callback when app slug is missing."""
         monkeypatch.setenv('GOOGLE_CLOUD_PROJECT', 'test-project')
+        monkeypatch.setenv('SETUP_PASSWORD', 'test-setup-password')
         mock_exchange.return_value = {
             'id': 12345,
             'pem': 'FAKE_PEM',
@@ -203,6 +236,7 @@ class TestSetupRoutes:
     def test_setup_callback_exchange_error(self, mock_config_service, mock_exchange, client, monkeypatch):
         """Test setup callback when code exchange fails."""
         monkeypatch.setenv('GOOGLE_CLOUD_PROJECT', 'test-project')
+        monkeypatch.setenv('SETUP_PASSWORD', 'test-setup-password')
         mock_exchange.side_effect = Exception("Exchange failed")
 
         mock_config_instance = mock_config_service.return_value
@@ -221,6 +255,7 @@ class TestSetupRoutes:
     def test_setup_complete_store_error(self, mock_config_service, client, monkeypatch):
         """Test setup complete when storing installation_id fails."""
         monkeypatch.setenv('GOOGLE_CLOUD_PROJECT', 'test-project')
+        monkeypatch.setenv('SETUP_PASSWORD', 'test-setup-password')
         mock_config_instance = mock_config_service.return_value
         mock_config_instance.is_configured.return_value = {
             'is_configured': False,
@@ -234,11 +269,14 @@ class TestSetupRoutes:
 
         assert response.status_code == 500
 
+    @patch('app.routes.setup.os.getppid', return_value=1)
+    @patch('app.routes.setup.os.kill')
     @patch('app.routes.setup.os._exit')
     @patch('app.routes.setup.ConfigService')
-    def test_trigger_restart(self, mock_config_service, mock_exit, client, monkeypatch):
-        """Test trigger_restart endpoint."""
+    def test_trigger_restart(self, mock_config_service, mock_exit, mock_kill, mock_getppid, client, monkeypatch):
+        """Test trigger_restart signals Gunicorn master (even as PID 1) before exiting worker."""
         monkeypatch.setenv('GOOGLE_CLOUD_PROJECT', 'test-project')
+        monkeypatch.setenv('SETUP_PASSWORD', 'test-setup-password')
         mock_config_instance = mock_config_service.return_value
         # Set to False so before_request doesn't block
         mock_config_instance.is_configured.return_value = {
@@ -256,4 +294,5 @@ class TestSetupRoutes:
             # Expected - os._exit is mocked so it returns None, causing Flask to error
             pass
 
+        mock_kill.assert_called_once_with(1, signal.SIGTERM)
         mock_exit.assert_called_once_with(1)
