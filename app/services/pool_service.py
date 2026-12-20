@@ -125,6 +125,7 @@ def _default_pending_doc():
         "inflight_ops": [],
         "queued_retries": [],
         "last_delivery_check_ts": 0.0,
+        "delivery_watermarks": {},
         "last_full_sweep_ts": 0.0,
         "last_full_sweep_by_app": {},
     }

@@ -1,7 +1,7 @@
 """
 Service for processing webhook events and reconciling queued jobs across worker pools.
 """
-from collections import Counter
+from collections import Counter, OrderedDict
 from contextlib import nullcontext
 from datetime import datetime, timedelta, timezone
 import logging
@@ -28,7 +28,7 @@ from app.utils.security import sanitize_github_job_url
 logger = logging.getLogger(__name__)
 
 _reconcile_lock = threading.Lock()
-_redelivered_ids = set()
+_redelivered_ids = {}
 _job_claims_lock = threading.Lock()
 _job_claims = {}
 _last_nonpersistent_sweep_mono = 0.0
@@ -36,6 +36,7 @@ _last_nonpersistent_sweep_mono = 0.0
 WEBHOOK_FAILOVER_BUDGET_SECONDS = 5.5
 JOB_CLAIM_TTL_SECONDS = 90.0
 DELIVERY_CHECK_INTERVAL_SECONDS = 300.0
+DELIVERY_WATERMARK_OVERLAP_SECONDS = 2.0
 FULL_SWEEP_INTERVAL_SECONDS = 900.0
 STALE_PENDING_SECONDS = 1800.0
 ANALYTICS_EMIT_TIMEOUT = 1.5
@@ -679,28 +680,50 @@ class WebhookService:
             created.extend(self._process_pending_state(gh_clients, default_gh, now, deadline=deadline))
 
             pending_doc, _ = self.pool_store.load_pending()
-            last_delivery_ts = float(pending_doc.get("last_delivery_check_ts") or 0.0)
+            legacy_delivery_ts = float(pending_doc.get("last_delivery_check_ts") or 0.0)
+            delivery_watermarks = dict(pending_doc.get("delivery_watermarks") or {})
+            fallback_delivery_ts = 0.0 if delivery_watermarks else legacy_delivery_ts
             legacy_last_sweep_ts = float(pending_doc.get("last_full_sweep_ts") or 0.0)
             sweep_by_app = dict(pending_doc.get("last_full_sweep_by_app") or {})
 
-            if (deadline is None or time.monotonic() < deadline) and (
-                now - last_delivery_ts >= DELIVERY_CHECK_INTERVAL_SECONDS
-            ):
-                since = last_delivery_ts if last_delivery_ts > 0 else (now - DELIVERY_CHECK_INTERVAL_SECONDS)
-                completed_all_deliveries = True
+            updated_delivery_watermarks = {}
+            if deadline is None or time.monotonic() < deadline:
                 for app_key, gh_client in gh_clients.items():
+                    app_wm = float(delivery_watermarks.get(app_key, fallback_delivery_ts) or 0.0)
+                    if (now - app_wm) < DELIVERY_CHECK_INTERVAL_SECONDS:
+                        continue
                     if deadline is not None and time.monotonic() >= deadline:
-                        completed_all_deliveries = False
                         logger.warning("Reconcile duration budget reached; deferring remaining delivery checks")
                         break
+                    since = (
+                        max(0.0, app_wm - DELIVERY_WATERMARK_OVERLAP_SECONDS)
+                        if app_wm > 0.0
+                        else (now - DELIVERY_CHECK_INTERVAL_SECONDS)
+                    )
                     try:
-                        redelivered = gh_client.redeliver_failed_webhooks(since, _redelivered_ids)
+                        app_attempted = _redelivered_ids.setdefault(app_key, OrderedDict())
+                        redelivered = gh_client.redeliver_failed_webhooks(since, app_attempted)
                         if redelivered:
                             logger.info("Reconcile redelivered %d webhook(s) for app %s", len(redelivered), app_key)
+                        raw_cutoff = getattr(gh_client, "last_delivery_cutoff", None)
+                        updated_delivery_watermarks[app_key] = (
+                            float(raw_cutoff) if isinstance(raw_cutoff, (int, float)) else (now - 20.0)
+                        )
                     except Exception as e:
                         logger.warning("Reconcile webhook delivery check failed for app %s: %s", app_key, e)
-                if completed_all_deliveries:
-                    self.pool_store.mutate_pending(lambda doc: doc.__setitem__("last_delivery_check_ts", now))
+
+            if updated_delivery_watermarks:
+                all_app_keys = set(gh_clients.keys())
+
+                def _record_delivery_watermarks(doc):
+                    per_app = dict(doc.get("delivery_watermarks") or {})
+                    for ak, wm in updated_delivery_watermarks.items():
+                        per_app[ak] = wm
+                    doc["delivery_watermarks"] = per_app
+                    if all_app_keys and all(ak in per_app for ak in all_app_keys):
+                        doc["last_delivery_check_ts"] = min(float(per_app[ak]) for ak in all_app_keys)
+
+                self.pool_store.mutate_pending(_record_delivery_watermarks)
 
             swept_apps_clean = []
             fallback_sweep_ts = 0.0 if sweep_by_app else legacy_last_sweep_ts

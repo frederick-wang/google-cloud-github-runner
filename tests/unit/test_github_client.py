@@ -338,21 +338,158 @@ class TestGitHubClientEnhancements:
     def test_redeliver_failed_webhooks(self, mock_jwt, mock_get, mock_post, mock_env_vars):
         from datetime import datetime, timedelta, timezone
 
-        old_failed = (datetime.now(timezone.utc) - timedelta(seconds=60)).isoformat().replace("+00:00", "Z")
-        fresh_failed = (datetime.now(timezone.utc) - timedelta(seconds=5)).isoformat().replace("+00:00", "Z")
+        now_dt = datetime(2026, 12, 20, 12, 0, 0, tzinfo=timezone.utc)
+        now_ts = now_dt.timestamp()
+        old_failed = (now_dt - timedelta(seconds=60)).isoformat().replace("+00:00", "Z")
+        fresh_failed = (now_dt - timedelta(seconds=5)).isoformat().replace("+00:00", "Z")
+
+        mock_get.return_value.links = {}
         mock_get.return_value.json.return_value = [
-            {"id": 1, "event": "workflow_job", "status_code": 502, "redelivery": False, "delivered_at": old_failed},
-            {"id": 2, "event": "workflow_job", "status_code": 200, "redelivery": False, "delivered_at": old_failed},
-            {"id": 3, "event": "workflow_job", "status_code": 500, "redelivery": True, "delivered_at": old_failed},
-            {"id": 4, "event": "workflow_job", "status_code": 504, "redelivery": False, "delivered_at": fresh_failed},
+            {
+                "id": 1,
+                "guid": "g-1",
+                "event": "workflow_job",
+                "status_code": 502,
+                "redelivery": False,
+                "delivered_at": old_failed,
+            },
+            {
+                "id": 2,
+                "guid": "g-2",
+                "event": "workflow_job",
+                "status_code": 200,
+                "redelivery": False,
+                "delivered_at": old_failed,
+            },
+            {
+                "id": 3,
+                "guid": "g-3",
+                "event": "workflow_job",
+                "status_code": 500,
+                "redelivery": True,
+                "delivered_at": old_failed,
+            },
+            {
+                "id": 4,
+                "guid": "g-4",
+                "event": "workflow_job",
+                "status_code": 504,
+                "redelivery": False,
+                "delivered_at": fresh_failed,
+            },
+            {
+                "id": 5,
+                "guid": "g-5",
+                "event": "workflow_job",
+                "status_code": None,
+                "redelivery": False,
+                "delivered_at": old_failed,
+            },
+            {
+                "id": 6,
+                "guid": "g-6",
+                "event": "workflow_job",
+                "status_code": 0,
+                "redelivery": False,
+                "delivered_at": old_failed,
+            },
         ]
 
         attempted = set()
-        since = (datetime.now(timezone.utc) - timedelta(minutes=5)).timestamp()
+        since = now_ts - 300.0
         client = GitHubClient()
-        redelivered = client.redeliver_failed_webhooks(since, attempted)
+        redelivered = client.redeliver_failed_webhooks(since, attempted, now=now_ts)
 
-        assert redelivered == [1]
-        assert 1 in attempted
-        mock_post.assert_called_once()
-        assert mock_post.call_args.args[0] == "https://api.github.com/app/hook/deliveries/1/attempts"
+        # Must fetch per_page=100 without status=failure so 0/None timeouts are included.
+        assert mock_get.call_args.kwargs["params"] == {"per_page": 100}
+        assert "status" not in mock_get.call_args.kwargs["params"]
+        assert client.last_delivery_cutoff == now_ts - 20.0
+        assert redelivered == [1, 3, 5, 6]
+        assert {1, 3, 5, 6}.issubset(attempted)
+        assert 4 not in attempted
+        assert mock_post.call_count == 4
+
+    @patch("app.clients.github_client.requests.post")
+    @patch("app.clients.github_client.requests.get")
+    @patch.object(GitHubClient, "_generate_jwt", return_value="JWT_TOKEN")
+    def test_redeliver_paginates_link_cursor_isolates_post_errors_and_caps_redelivery_retries(
+        self, mock_jwt, mock_get, mock_post, mock_env_vars
+    ):
+        from datetime import datetime, timedelta, timezone
+        import requests as req
+
+        now_dt = datetime(2026, 12, 20, 12, 0, 0, tzinfo=timezone.utc)
+        now_ts = now_dt.timestamp()
+        t_40s = (now_dt - timedelta(seconds=40)).isoformat().replace("+00:00", "Z")
+        t_80s = (now_dt - timedelta(seconds=80)).isoformat().replace("+00:00", "Z")
+        t_400s = (now_dt - timedelta(seconds=400)).isoformat().replace("+00:00", "Z")
+
+        page1 = MagicMock()
+        page1.links = {"next": {"url": "https://api.github.com/app/hook/deliveries?cursor=abc&per_page=100"}}
+        page1.json.return_value = [
+            {
+                "id": 10,
+                "guid": "guid-cap",
+                "event": "workflow_job",
+                "status_code": 502,
+                "redelivery": False,
+                "delivered_at": t_40s,
+            },
+            {
+                "id": 11,
+                "guid": "guid-post-fail",
+                "event": "workflow_job",
+                "status_code": 500,
+                "redelivery": False,
+                "delivered_at": t_40s,
+            },
+        ]
+        page2 = MagicMock()
+        page2.links = {"next": {"url": "https://api.github.com/app/hook/deliveries?cursor=should-not-fetch"}}
+        page2.json.return_value = [
+            {
+                "id": 12,
+                "guid": "guid-cap",
+                "event": "workflow_job",
+                "status_code": 503,
+                "redelivery": True,
+                "delivered_at": t_80s,
+            },
+            {
+                "id": 13,
+                "guid": "guid-cap",
+                "event": "workflow_job",
+                "status_code": 503,
+                "redelivery": True,
+                "delivered_at": t_80s,
+            },
+            {
+                "id": 14,
+                "guid": "guid-too-old",
+                "event": "workflow_job",
+                "status_code": 500,
+                "redelivery": False,
+                "delivered_at": t_400s,
+            },
+        ]
+        mock_get.side_effect = [page1, page2]
+
+        def _post_side_effect(url, **kwargs):
+            if url.endswith("/11/attempts"):
+                raise req.ConnectionError("transient network drop")
+            resp = MagicMock()
+            resp.raise_for_status.return_value = None
+            return resp
+
+        mock_post.side_effect = _post_side_effect
+
+        client = GitHubClient()
+        redelivered = client.redeliver_failed_webhooks(now_ts - 300.0, now=now_ts)
+
+        # Followed cursor to page 2 and stopped once t_400s < since (never fetched page 3).
+        assert mock_get.call_count == 2
+        assert mock_get.call_args_list[0].kwargs["params"] == {"per_page": 100}
+        assert mock_get.call_args_list[1].args[0].endswith("cursor=abc&per_page=100")
+        assert mock_get.call_args_list[1].kwargs["params"] is None
+        # ID 11 POST error did not abort ID 12; ID 13 exceeded MAX_REDELIVERY_ATTEMPTS=2 for guid-cap.
+        assert redelivered == [10, 12]
