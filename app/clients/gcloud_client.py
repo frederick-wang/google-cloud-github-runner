@@ -172,8 +172,8 @@ class GCloudClient:
                 session = AuthorizedSession(credentials)
                 compute_retry = Retry(
                     total=2,
-                    connect=2,
-                    read=2,
+                    connect=0,
+                    read=0,
                     status=2,
                     other=0,
                     backoff_factor=0.2,

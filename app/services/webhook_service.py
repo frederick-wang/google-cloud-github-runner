@@ -2,6 +2,7 @@
 Service for processing webhook events and reconciling queued jobs across worker pools.
 """
 from collections import Counter
+from contextlib import nullcontext
 from datetime import datetime, timedelta, timezone
 import logging
 import re
@@ -169,7 +170,9 @@ class WebhookService:
                             delivery_id,
                         )
                         return {"action": "deduped", "runner_name": existing_runner}
-                    existing_inflight = self._find_inflight_runner_for_job(self.app_key, repo_name, job_id)
+                    existing_inflight = self._find_inflight_runner_for_job(
+                        self.app_key, repo_name, org_name, job_id
+                    )
                     if existing_inflight:
                         _update_job_claim(claim_key, existing_inflight)
                         logger.info(
@@ -267,8 +270,8 @@ class WebhookService:
             elif err.is_quota_exceeded:
                 set_cooldown(project_id, zone=None, reason="quota")
 
-    def _find_inflight_runner_for_job(self, app_key, repo_name, job_id):
-        """Return an existing inflight runner name for (app_key, repo, job_id), if any."""
+    def _find_inflight_runner_for_job(self, app_key, repo_name, org_name, job_id):
+        """Return an existing inflight runner name for (app_key, repo_or_org, job_id), if any."""
         if not self.pool_store.is_persistent or job_id is None:
             return None
         try:
@@ -277,14 +280,16 @@ class WebhookService:
             logger.warning("Failed to check pending inflight ops for job %s: %s", job_id, e)
             return None
         now = time.time()
+        target_scope = repo_name or org_name or ""
         for op in pending_doc.get("inflight_ops") or []:
             created_at = float(op.get("created_at") or 0.0)
             if created_at and (now - created_at) > STALE_PENDING_SECONDS:
                 continue
+            op_scope = op.get("repo") or op.get("org") or ""
             if (
                 op.get("job_id") == job_id
                 and (op.get("app_key") or "default") == (app_key or "default")
-                and (op.get("repo") or "") == (repo_name or "")
+                and op_scope == target_scope
             ):
                 return op.get("instance_name")
         return None
@@ -358,6 +363,7 @@ class WebhookService:
         app_key=None,
         run_id=None,
         job_url="",
+        record_retry_on_exhaustion=True,
     ):
         """Spawn an ephemeral runner VM for a queued workflow job."""
         job_url = sanitize_github_job_url(job_url)
@@ -373,14 +379,16 @@ class WebhookService:
         active_app_key = app_key or self.app_key
 
         if not self.pool_store.is_persistent:
-            return self._spawn_single_project(
-                template_name,
-                repo_name,
-                scope,
-                active_gh,
-                delivery_id=delivery_id,
-                wait_for_operation=wait_for_operation,
-            )
+            ctx = nullcontext() if wait_for_operation else request_deadline(WEBHOOK_FAILOVER_BUDGET_SECONDS)
+            with ctx:
+                return self._spawn_single_project(
+                    template_name,
+                    repo_name,
+                    scope,
+                    active_gh,
+                    delivery_id=delivery_id,
+                    wait_for_operation=wait_for_operation,
+                )
 
         pools = self.pool_store.get_pools(include_archived=False)
         targets = select_targets(pools, template_name, include_cooled_down=False)
@@ -390,140 +398,132 @@ class WebhookService:
                 template_name,
                 delivery_id,
             )
-            self._record_queued_retry(
-                template_name,
-                repo_name,
-                org_name,
-                active_app_key,
-                job_id,
-                run_id=run_id,
-                job_url=job_url,
-            )
+            if record_retry_on_exhaustion:
+                self._record_queued_retry(
+                    template_name,
+                    repo_name,
+                    org_name,
+                    active_app_key,
+                    job_id,
+                    run_id=run_id,
+                    job_url=job_url,
+                )
             return None
 
-        deadline = time.monotonic() + WEBHOOK_FAILOVER_BUDGET_SECONDS if not wait_for_operation else None
-        attempted_any = False
         analytics_events = []
+        budget_ctx = nullcontext() if wait_for_operation else request_deadline(WEBHOOK_FAILOVER_BUDGET_SECONDS)
+        created_result = None
 
         try:
-            for pool, zone in targets:
-                if deadline is not None and attempted_any and time.monotonic() >= deadline:
-                    logger.warning("Webhook failover deadline reached for %s, delivery_id: %s", template_name, delivery_id)
-                    break
-                attempted_any = True
-                remaining_budget = (deadline - time.monotonic()) if deadline is not None else None
-                if remaining_budget is not None and remaining_budget <= 0:
-                    logger.warning("Webhook failover budget exhausted for %s, delivery_id: %s", template_name, delivery_id)
-                    break
-                try:
-                    if remaining_budget is not None:
-                        with request_deadline(remaining_budget):
-                            template = self.gcloud_client.find_template(
-                                template_name, project_id=pool.project_id, region=pool.region
-                            )
-                    else:
+            with budget_ctx as deadline:
+                attempted_any = False
+                for pool, zone in targets:
+                    if deadline is not None and attempted_any and time.monotonic() >= deadline:
+                        logger.warning(
+                            "Webhook failover deadline reached for %s, delivery_id: %s",
+                            template_name,
+                            delivery_id,
+                        )
+                        break
+                    attempted_any = True
+                    try:
                         template = self.gcloud_client.find_template(
                             template_name, project_id=pool.project_id, region=pool.region
                         )
-                except Exception as e:
-                    logger.error(
-                        "Template lookup failed on pool %s (%s/%s): %s, delivery_id: %s",
-                        pool.key,
-                        pool.project_id,
-                        pool.region,
-                        e,
-                        delivery_id,
-                    )
-                    continue
+                    except TimeoutError:
+                        logger.warning(
+                            "Webhook failover budget expired during template lookup on %s, delivery_id: %s",
+                            pool.key,
+                            delivery_id,
+                        )
+                        break
+                    except Exception as e:
+                        logger.error(
+                            "Template lookup failed on pool %s (%s/%s): %s, delivery_id: %s",
+                            pool.key,
+                            pool.project_id,
+                            pool.region,
+                            e,
+                            delivery_id,
+                        )
+                        continue
 
-                if not template:
-                    logger.warning(
-                        "No template '%s' in pool %s (%s/%s), skipping. delivery_id: %s",
-                        template_name,
-                        pool.key,
-                        pool.project_id,
-                        pool.region,
-                        delivery_id,
-                    )
-                    continue
+                    if not template:
+                        logger.warning(
+                            "No template '%s' in pool %s (%s/%s), skipping. delivery_id: %s",
+                            template_name,
+                            pool.key,
+                            pool.project_id,
+                            pool.region,
+                            delivery_id,
+                        )
+                        continue
 
-                instance_name = self.gcloud_client.new_instance_name(template, pool_key=pool.key)
-                remaining_budget = (deadline - time.monotonic()) if deadline is not None else None
-                if remaining_budget is not None and remaining_budget <= 0:
-                    logger.warning(
-                        "Webhook failover budget exhausted before JIT for %s, delivery_id: %s",
-                        template_name,
-                        delivery_id,
-                    )
-                    break
-                if remaining_budget is not None:
-                    with request_deadline(remaining_budget):
+                    instance_name = self.gcloud_client.new_instance_name(template, pool_key=pool.key)
+                    try:
                         jit_config, runner_id = active_gh.generate_jit_config(
                             instance_name, [template_name], delivery_id=delivery_id, **scope
                         )
-                else:
-                    jit_config, runner_id = active_gh.generate_jit_config(
-                        instance_name, [template_name], delivery_id=delivery_id, **scope
-                    )
-                attempt_request_id = str(uuid.uuid4())
-                try:
-                    create_kwargs = {
-                        "delivery_id": delivery_id,
-                        "runner_label": template_name,
-                        "wait_for_operation": wait_for_operation,
-                        "project_id": pool.project_id,
-                        "zone": zone,
-                        "app_key": active_app_key if is_multi_app_configured() else None,
-                        "request_id": attempt_request_id,
-                    }
-                    remaining_budget = (deadline - time.monotonic()) if deadline is not None else None
-                    if remaining_budget is not None:
-                        with request_deadline(max(0.5, remaining_budget)):
-                            created_name = self.gcloud_client.create_runner_instance(
-                                jit_config,
-                                template,
-                                instance_name,
-                                repo_name,
-                                **create_kwargs,
-                            )
-                    else:
+                    except TimeoutError:
+                        logger.warning(
+                            "Webhook failover budget expired during JIT generation for %s, delivery_id: %s",
+                            template_name,
+                            delivery_id,
+                        )
+                        break
+
+                    attempt_request_id = str(uuid.uuid4())
+                    try:
                         created_name = self.gcloud_client.create_runner_instance(
                             jit_config,
                             template,
                             instance_name,
                             repo_name,
-                            **create_kwargs,
+                            delivery_id=delivery_id,
+                            runner_label=template_name,
+                            wait_for_operation=wait_for_operation,
+                            project_id=pool.project_id,
+                            zone=zone,
+                            app_key=active_app_key if is_multi_app_configured() else None,
+                            request_id=attempt_request_id,
                         )
-                except Exception as e:
-                    self._safe_delete_jit_runner(active_gh, runner_id, scope, delivery_id)
-                    self._record_cooldown_if_capacity_error(e, pool.project_id, zone)
-                    analytics_events.append(
-                        {
-                            "pool_key": pool.key,
-                            "project_id": pool.project_id,
-                            "zone": zone,
-                            "template": template_name,
-                            "repo": repo_name or "",
-                            "app_key": active_app_key,
-                            "runner_name": instance_name,
-                            "job_id": job_id,
-                            "run_id": run_id,
-                            "job_url": job_url,
-                            "outcome": "failover",
-                            "reason": getattr(e, "reason", "") or str(e)[:80],
-                        }
-                    )
-                    logger.warning(
-                        "Pool %s (%s/%s) failed for %s: %s; trying next pool. delivery_id: %s",
-                        pool.key,
-                        pool.project_id,
-                        zone,
-                        template_name,
-                        e,
-                        delivery_id,
-                    )
-                    continue
+                    except Exception as e:
+                        self._safe_delete_jit_runner(active_gh, runner_id, scope, delivery_id)
+                        self._record_cooldown_if_capacity_error(e, pool.project_id, zone)
+                        analytics_events.append(
+                            {
+                                "pool_key": pool.key,
+                                "project_id": pool.project_id,
+                                "zone": zone,
+                                "template": template_name,
+                                "repo": repo_name or "",
+                                "app_key": active_app_key,
+                                "runner_name": instance_name,
+                                "job_id": job_id,
+                                "run_id": run_id,
+                                "job_url": job_url,
+                                "outcome": "failover",
+                                "reason": getattr(e, "reason", "") or str(e)[:80],
+                            }
+                        )
+                        logger.warning(
+                            "Pool %s (%s/%s) failed for %s: %s; trying next pool. delivery_id: %s",
+                            pool.key,
+                            pool.project_id,
+                            zone,
+                            template_name,
+                            e,
+                            delivery_id,
+                        )
+                        if isinstance(e, TimeoutError):
+                            break
+                        continue
 
+                    created_result = (pool, zone, created_name, runner_id)
+                    break
+
+            if created_result is not None:
+                pool, zone, created_name, runner_id = created_result
                 if not wait_for_operation:
                     op_name = getattr(self.gcloud_client, "last_operation_name", "")
                     if isinstance(op_name, str) and op_name:
@@ -559,15 +559,16 @@ class WebhookService:
                 )
                 return created_name
 
-            self._record_queued_retry(
-                template_name,
-                repo_name,
-                org_name,
-                active_app_key,
-                job_id,
-                run_id=run_id,
-                job_url=job_url,
-            )
+            if record_retry_on_exhaustion:
+                self._record_queued_retry(
+                    template_name,
+                    repo_name,
+                    org_name,
+                    active_app_key,
+                    job_id,
+                    run_id=run_id,
+                    job_url=job_url,
+                )
             return None
         finally:
             self._emit_deferred_analytics(analytics_events)
@@ -782,6 +783,7 @@ class WebhookService:
                     job_url=item.get("job_url", ""),
                     gh_client=gh_client,
                     app_key=item.get("app_key", "default"),
+                    record_retry_on_exhaustion=False,
                 )
                 if name:
                     return True, name

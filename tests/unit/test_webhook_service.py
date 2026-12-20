@@ -1399,3 +1399,49 @@ class TestPendingMergeDedupeAndFailures:
         third = service.handle_workflow_job(payload, delivery_id="d1-after-restart")
         assert third == {"action": "deduped", "runner_name": "gcp-runner-p1-aaaa1111bbbb2222"}
         assert mock_gc.create_runner_instance.call_count == 1
+
+    @patch("app.services.webhook_service.GCloudClient")
+    @patch("app.services.webhook_service.GitHubClient")
+    def test_timeout_during_jit_queues_retry_and_reconcile_without_job_id_does_not_duplicate(
+        self, mock_gh_class, mock_gc_class, tmp_path
+    ):
+        from app.services.pool_service import PoolStore
+        import time
+
+        store = PoolStore(local_path=str(tmp_path))
+        store.save_config(
+            {
+                "pools": [
+                    {
+                        "key": "p1",
+                        "project_id": "example-p1",
+                        "zones": ["us-central1-a"],
+                        "weight": 100,
+                        "enabled": True,
+                    }
+                ]
+            }
+        )
+        tpl = Mock(name="gcp-mid-20260101000000", self_link="https://tpl")
+        tpl.name = "gcp-mid-20260101000000"
+        mock_gc_class.return_value.find_template.return_value = tpl
+        mock_gc_class.return_value.new_instance_name.return_value = "gcp-runner-p1-1111222233334444"
+        mock_gh_class.return_value.generate_jit_config.side_effect = TimeoutError("Webhook deadline exceeded")
+
+        service = WebhookService(pool_store=store)
+        res = service.handle_workflow_job(
+            {
+                "action": "queued",
+                "workflow_job": {"labels": ["gcp-mid"]},
+                "repository": {"full_name": "owner/repo"},
+            },
+            delivery_id="d-timeout-jit",
+        )
+        assert res == {"action": "queued", "runner_name": None}
+        pending_doc, _ = store.load_pending()
+        assert len(pending_doc["queued_retries"]) == 1
+
+        # Reconcile tick when spawn still fails must not double-append job_id=None retry entries.
+        service._process_pending_state({"default": mock_gh_class.return_value}, mock_gh_class.return_value, time.time())
+        pending_after, _ = store.load_pending()
+        assert len(pending_after["queued_retries"]) == 1

@@ -20,11 +20,6 @@ def request_deadline(budget_seconds):
         _request_deadline.reset(token)
 
 
-def get_request_deadline():
-    """Return the active monotonic deadline float, or None if unbounded."""
-    return _request_deadline.get()
-
-
 def capped_timeout(default_timeout):
     """Cap default_timeout to the remaining request deadline, raising TimeoutError if expired."""
     deadline = _request_deadline.get()

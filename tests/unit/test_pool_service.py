@@ -204,3 +204,12 @@ class TestPoolStore:
                     store.save_pending(doc, expected_generation="42")
 
         assert any("rate-limited (429)" in r.message for r in caplog.records)
+
+        # Pinned-generation media 404 raises PoolStoreConflictError rather than returning empty doc.
+        session.request.side_effect = [
+            _resp(200, {"generation": "99"}),
+            _resp(404, {}),
+        ]
+        with patch.object(GCloudClient, "_get_session", return_value=session):
+            with pytest.raises(PoolStoreConflictError):
+                store.load_pending()

@@ -344,6 +344,9 @@ class TestComputeRetryAndRequestId:
 
         retry = compute_adapter.max_retries
         assert retry.total == 2
+        assert retry.connect == 0
+        assert retry.read == 0
+        assert retry.status == 2
         assert retry.status_forcelist == (502, 503, 504)
         assert retry.allowed_methods == frozenset({"GET", "DELETE"})
         assert retry.raise_on_status is False
@@ -354,7 +357,14 @@ class TestComputeRetryAndRequestId:
     def test_create_runner_auto_generates_uuid_request_id_and_caps_timeout(self, mock_env_vars, mock_session):
         """requestId defaults to a valid UUIDv4 and active webhook deadline caps HTTP timeout."""
         import uuid
-        from app.utils.deadline import request_deadline
+        from app.utils.deadline import capped_timeout, request_deadline
+
+        assert capped_timeout(30) == 30
+        with request_deadline(0.1):
+            assert capped_timeout(30) == 0.5
+        with request_deadline(-0.01):
+            with pytest.raises(TimeoutError, match="deadline exceeded"):
+                capped_timeout(30)
 
         mock_session.request.return_value = _mock_response(200, {"name": "op-auto-uuid", "status": "RUNNING"})
         template = TemplateRef(name="gcp-mid-20260101000000", self_link="https://example/tpl")
