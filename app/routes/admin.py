@@ -762,8 +762,7 @@ def save_pools():
             flash(translate(lang, "flash.stale_generation"), "warning")
             return redirect(url_for("admin.dashboard"))
 
-        pending_doc, _ = store.load_pending()
-        inflight_ops = pending_doc.get("inflight_ops") or []
+        inflight_ops = None
         gcloud_for_check = None
 
         updated_pools = []
@@ -779,6 +778,9 @@ def save_pools():
                 new_zones = [z.strip() for z in zones_raw.split(",") if z.strip()]
                 removed_zones = [z for z in old_zones if z not in new_zones]
                 if removed_zones:
+                    if inflight_ops is None:
+                        pending_doc, _ = store.load_pending()
+                        inflight_ops = pending_doc.get("inflight_ops") or []
                     blocked_zones = []
                     for zone in removed_zones:
                         has_inflight = any(
@@ -876,10 +878,17 @@ def remove_pool(key):
     store = PoolStore()
     lang = _get_lang()
     gcloud_client = GCloudClient()
-    pool = store.get_pool(key, bypass_cache=True)
-    if not pool:
+    try:
+        doc, gen = store.load_config(bypass_cache=True)
+    except Exception as e:
+        _flash_lang("flash.remove_failed", "error", error=str(e))
+        return redirect(url_for("admin.dashboard"))
+
+    raw_pool = next((item for item in (doc.get("pools") or []) if item.get("key") == key), None)
+    if not raw_pool:
         _flash_lang("flash.pool_not_found", "error", key=key)
         return redirect(url_for("admin.dashboard"))
+    pool = PoolConfig.from_dict(raw_pool)
 
     active_vms = 0
     for zone in pool.zones:
@@ -888,14 +897,22 @@ def remove_pool(key):
         except Exception:
             active_vms += 1
 
-    pending_doc, _ = store.load_pending()
-    has_pending = any(
-        op.get("pool_key") == key or op.get("project_id") == pool.project_id
-        for op in (pending_doc.get("inflight_ops") or [])
-    )
+    try:
+        pending_doc, _ = store.load_pending()
+        has_pending = any(
+            op.get("pool_key") == key or op.get("project_id") == pool.project_id
+            for op in (pending_doc.get("inflight_ops") or [])
+        )
+    except Exception:
+        has_pending = True
 
     try:
-        action = store.remove_or_archive_pool(key, active_vm_count=active_vms, has_pending=has_pending)
+        action = store.remove_or_archive_pool(
+            key,
+            active_vm_count=active_vms,
+            has_pending=has_pending,
+            expected_generation=gen,
+        )
         action_label = translate(lang, f"action.{action}") if action in ("removed", "archived") else action
         flash(translate(lang, "flash.pool_removed_action", key=key, action=action_label), "success")
     except Exception as e:
@@ -1061,7 +1078,12 @@ def remove_github_app(app_key):
         return redirect(url_for("admin.dashboard"))
 
     store = PoolStore()
-    pending_doc, _ = store.load_pending()
+    try:
+        pending_doc, _ = store.load_pending()
+    except Exception as e:
+        _flash_lang("flash.app_remove_failed", "error", error=_safe_error_summary(e))
+        return redirect(url_for("admin.dashboard"))
+
     in_use = any(op.get("app_key") == app_key for op in (pending_doc.get("inflight_ops") or [])) or any(
         r.get("app_key") == app_key for r in (pending_doc.get("queued_retries") or [])
     )
@@ -1073,7 +1095,13 @@ def remove_github_app(app_key):
     gcloud_client = GCloudClient()
     targets = []
     seen_targets = set()
-    for pool in store.get_pools(include_archived=True, bypass_cache=True):
+    try:
+        pools = store.get_pools(include_archived=True, bypass_cache=True)
+    except Exception as e:
+        _flash_lang("flash.app_remove_failed", "error", error=_safe_error_summary(e))
+        return redirect(url_for("admin.dashboard"))
+
+    for pool in pools:
         for zone in pool.zones:
             pair = (pool.project_id, zone)
             if pair not in seen_targets:
@@ -1089,7 +1117,7 @@ def remove_github_app(app_key):
             _flash_lang("flash.app_remove_failed", "error", error=_safe_error_summary(e))
             return redirect(url_for("admin.dashboard"))
         if any((inst.get("labels") or {}).get("gha-app") == target_app_label for inst in instances):
-            flash(translate(lang, "flash.app_pending_block", key=app_key), "warning")
+            flash(translate(lang, "flash.app_active_vms_block", key=app_key), "warning")
             return redirect(url_for("admin.dashboard"))
 
     try:

@@ -690,7 +690,7 @@ class WebhookService:
         finally:
             _reconcile_lock.release()
             try:
-                if self.pool_store.is_persistent and self.pool_store.is_analytics_enabled():
+                if deadline is None and self.pool_store.is_persistent and self.pool_store.is_analytics_enabled():
                     AnalyticsService().maybe_prune()
             except Exception as e:
                 logger.warning("Analytics prune failed: %s", e)
@@ -875,6 +875,8 @@ class WebhookService:
 
     def _sweep_single_app(self, gh_client, app_key="default", deadline=None):
         """Run full queued-job deficit sweep for one GitHub App installation."""
+        if deadline is not None and time.monotonic() >= deadline:
+            return []
         snapshot = self._get_jobs_snapshot(gh_client)
         jobs = snapshot["queued"]
         in_progress_counts = snapshot["in_progress_counts"]
@@ -890,6 +892,8 @@ class WebhookService:
         if not by_template:
             return []
 
+        if deadline is not None and time.monotonic() >= deadline:
+            return []
         booting_counts, running_counts = self._get_vm_status_counts(app_key=app_key)
         created = []
         for template, template_jobs in by_template.items():

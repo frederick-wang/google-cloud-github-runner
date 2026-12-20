@@ -312,6 +312,9 @@ def _mutate_apps_secret_locked(project_id, secret_name, mutator_fn):
         parsed_ver = _extract_version_id(resp.json())
         if parsed_ver:
             new_version = parsed_ver
+        elif store.is_persistent and lock_gen is not None:
+            invalidate_apps_cache()
+            raise RuntimeError("Secret Manager addVersion response missing numeric version")
 
         if store.is_persistent and lock_gen is not None:
             try:

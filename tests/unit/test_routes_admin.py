@@ -906,13 +906,16 @@ class TestAdminPoolAndInstanceOperations:
         store.save_pending({"inflight_ops": [], "queued_retries": []})
         csrf, _ = _login(client)
 
-        # Live VM with matching gha-app label blocks removal.
+        # Live VM with matching gha-app label blocks removal with an active-VM flash message.
         mock_gc_cls.return_value.list_runner_instances.return_value = [
             {"name": "gcp-runner-p1-1", "labels": {"gha-app": "org_two"}}
         ]
-        r_blocked = client.post("/admin/apps/org_two/remove", data={"csrf_token": csrf})
+        r_blocked = client.post("/admin/apps/org_two/remove?lang=en", data={"csrf_token": csrf})
         assert r_blocked.status_code == 302
         mock_remove_app.assert_not_called()
+        with client.session_transaction() as sess:
+            flashes = sess.get("_flashes") or []
+        assert any("active runner VMs" in msg for _, msg in flashes)
 
         # Listing failure fails closed.
         mock_gc_cls.return_value.list_runner_instances.side_effect = RuntimeError("timeout")
@@ -943,3 +946,47 @@ class TestAdminPoolAndInstanceOperations:
         mock_ws_cls.return_value.reconcile_queued_jobs.assert_called_once_with(
             force_sweep=True, max_duration_seconds=25.0
         )
+
+    @patch("app.routes.admin.GCloudClient")
+    def test_remove_pool_route_archives_first_blocks_on_pending_then_removes(
+        self, mock_gc_cls, client, monkeypatch, tmp_path
+    ):
+        monkeypatch.setenv("ADMIN_PASSWORD", "strong-admin-password-123")
+        monkeypatch.setenv("POOL_CONFIG_PATH", str(tmp_path))
+        monkeypatch.setenv("GOOGLE_CLOUD_PROJECT", "example-ctrl")
+
+        store = PoolStore(local_path=str(tmp_path))
+        store.save_config(
+            {
+                "analytics_firestore_enabled": False,
+                "pools": [
+                    {"key": "p1", "project_id": "example-proj-1", "zones": ["asia-east2-a"], "weight": 100, "enabled": True}
+                ],
+            }
+        )
+        store.save_pending({"inflight_ops": [], "queued_retries": []})
+        mock_gc_cls.return_value.list_runner_instances.return_value = []
+        csrf, _ = _login(client)
+
+        # First POST archives an active pool even when 0 VMs are running.
+        r1 = client.post("/admin/pools/p1/remove", data={"csrf_token": csrf})
+        assert r1.status_code == 302
+        p1 = store.get_pool("p1", bypass_cache=True)
+        assert p1 is not None and p1.archived is True and p1.enabled is False
+
+        # While an inflight op references the pool, second POST keeps it archived.
+        store.save_pending(
+            {
+                "inflight_ops": [{"op_name": "op-1", "pool_key": "p1", "project_id": "example-proj-1"}],
+                "queued_retries": [],
+            }
+        )
+        r2 = client.post("/admin/pools/p1/remove", data={"csrf_token": csrf})
+        assert r2.status_code == 302
+        assert store.get_pool("p1", bypass_cache=True) is not None
+
+        # Once drained, removing the archived pool hard-deletes it.
+        store.save_pending({"inflight_ops": [], "queued_retries": []})
+        r3 = client.post("/admin/pools/p1/remove", data={"csrf_token": csrf})
+        assert r3.status_code == 302
+        assert store.get_pool("p1", bypass_cache=True) is None

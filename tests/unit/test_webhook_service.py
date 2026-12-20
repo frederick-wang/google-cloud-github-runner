@@ -1532,3 +1532,28 @@ class TestPendingMergeDedupeAndFailures:
         assert seen_wait_flags == [False, False]
         pending_after, _ = store.load_pending()
         assert pending_after["queued_retries"] == []
+
+        # Bounded sweep also uses wait_for_operation=False and skips listing when already expired.
+        seen_wait_flags.clear()
+        gh.list_runner_jobs_snapshot.return_value = {
+            "queued": [
+                {
+                    "template": "gcp-mid",
+                    "repo": "owner/repo",
+                    "org": None,
+                    "job_id": 201,
+                    "run_id": 301,
+                    "job_url": "",
+                    "created_at": "2020-01-01T00:00:00Z",
+                }
+            ],
+            "in_progress_counts": {},
+        }
+        mock_gc_class.return_value.list_runner_status_counts.return_value = ({}, {})
+
+        assert service._sweep_single_app(gh, app_key="default", deadline=time.monotonic() - 1.0) == []
+        gh.list_runner_jobs_snapshot.assert_not_called()
+
+        spawned_sweep = service._sweep_single_app(gh, app_key="default", deadline=time.monotonic() + 25.0)
+        assert len(spawned_sweep) == 1
+        assert seen_wait_flags == [False]

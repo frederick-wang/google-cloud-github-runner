@@ -428,9 +428,11 @@ class PoolStore:
         doc, _ = self.load_config()
         return bool(doc.get("analytics_firestore_enabled", False))
 
-    def remove_or_archive_pool(self, key, active_vm_count, has_pending=False):
+    def remove_or_archive_pool(self, key, active_vm_count, has_pending=False, expected_generation=None):
         """Archive an active pool first; hard-remove only an already-archived drained pool."""
         doc, gen = self.load_config(bypass_cache=True)
+        if expected_generation is not None and str(gen) != str(expected_generation):
+            raise PoolStoreConflictError("Concurrent modification detected on pools.json")
         pools = doc.get("pools") or []
         found = False
         new_pools = []

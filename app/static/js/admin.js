@@ -1462,7 +1462,7 @@
                 toggleBtn.textContent = t(tKey);
             }
             if (removeBtn) {
-                var archiving = pool.vm_count > 0;
+                var archiving = Boolean(!pool.archived || pool.vm_count > 0);
                 var rKey = archiving ? "btn.archive" : "btn.remove";
                 var cKey = archiving ? "confirm.archive_pool" : "confirm.remove_pool";
                 var rTip = archiving ? "tip.pool_archive" : "tip.pool_remove";

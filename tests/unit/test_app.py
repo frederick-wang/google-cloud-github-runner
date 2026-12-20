@@ -20,13 +20,17 @@ class TestAppFactory:
         assert 'webhook' in blueprint_names
 
     def test_app_config(self, monkeypatch):
-        """Test app configuration including empty SECRET_KEY fallback."""
+        """Test app configuration including empty and whitespace SECRET_KEY fallback."""
         monkeypatch.setenv('SECRET_KEY', '')
         app = create_app()
 
         assert app.template_folder.endswith('templates')
         assert app.config['SESSION_REFRESH_EACH_REQUEST'] is False
         assert bool(app.config['SECRET_KEY']) is True
+
+        monkeypatch.setenv('SECRET_KEY', '   ')
+        app_ws = create_app()
+        assert bool(app_ws.config['SECRET_KEY'].strip()) is True
 
     def test_index_route(self):
         """Test index route."""
