@@ -13,10 +13,15 @@ import uuid
 
 import google.auth
 from google.auth.transport.requests import AuthorizedSession
+from requests.adapters import HTTPAdapter
+from urllib3.util.retry import Retry
+
+from app.utils.deadline import capped_timeout
 
 logger = logging.getLogger(__name__)
 
-COMPUTE_API_BASE = "https://compute.googleapis.com/compute/v1"
+COMPUTE_API_HOST = "https://compute.googleapis.com"
+COMPUTE_API_BASE = f"{COMPUTE_API_HOST}/compute/v1"
 CLOUD_PLATFORM_SCOPE = "https://www.googleapis.com/auth/cloud-platform"
 REQUEST_TIMEOUT = 30
 WAIT_OPERATION_TIMEOUT = 35
@@ -164,7 +169,21 @@ class GCloudClient:
         with cls._session_lock:
             if cls._session is None:
                 credentials, _ = google.auth.default(scopes=[CLOUD_PLATFORM_SCOPE])
-                cls._session = AuthorizedSession(credentials)
+                session = AuthorizedSession(credentials)
+                compute_retry = Retry(
+                    total=2,
+                    connect=2,
+                    read=2,
+                    status=2,
+                    other=0,
+                    backoff_factor=0.2,
+                    status_forcelist=(502, 503, 504),
+                    allowed_methods=frozenset({"GET", "DELETE"}),
+                    raise_on_status=False,
+                    respect_retry_after_header=False,
+                )
+                session.mount(COMPUTE_API_HOST, HTTPAdapter(max_retries=compute_retry))
+                cls._session = session
         return cls._session
 
     def _resolve_target(self, project_id=None, zone=None, region=None):
@@ -176,7 +195,8 @@ class GCloudClient:
     def _request(self, method, path, params=None, json_body=None, timeout=REQUEST_TIMEOUT):
         url = f"{COMPUTE_API_BASE}{path}"
         session = self._get_session()
-        response = session.request(method, url, params=params, json=json_body, timeout=timeout)
+        effective_timeout = capped_timeout(timeout)
+        response = session.request(method, url, params=params, json=json_body, timeout=effective_timeout)
         if response.status_code >= 400:
             raise _extract_error(response)
         if not response.content:
@@ -312,9 +332,10 @@ class GCloudClient:
             ]
         }
 
-        params = {"sourceInstanceTemplate": template.self_link}
-        if request_id:
-            params["requestId"] = request_id
+        params = {
+            "sourceInstanceTemplate": template.self_link,
+            "requestId": request_id or str(uuid.uuid4()),
+        }
 
         try:
             operation = self._request(

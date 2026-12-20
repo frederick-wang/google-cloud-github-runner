@@ -7,6 +7,7 @@ import logging
 import re
 import threading
 import time
+import uuid
 
 from app.clients import GCloudClient, GitHubClient
 from app.clients.gcloud_client import GCEApiError
@@ -19,19 +20,79 @@ from app.services.pool_service import (
     select_targets,
     set_cooldown,
 )
+from app.utils.deadline import request_deadline
 from app.utils.security import sanitize_github_job_url
 
 logger = logging.getLogger(__name__)
 
 _reconcile_lock = threading.Lock()
 _redelivered_ids = set()
+_job_claims_lock = threading.Lock()
+_job_claims = {}
 
 WEBHOOK_FAILOVER_BUDGET_SECONDS = 5.5
+JOB_CLAIM_TTL_SECONDS = 90.0
 DELIVERY_CHECK_INTERVAL_SECONDS = 300.0
 FULL_SWEEP_INTERVAL_SECONDS = 900.0
 STALE_PENDING_SECONDS = 1800.0
 ANALYTICS_EMIT_TIMEOUT = 1.5
 ANALYTICS_EMIT_BUDGET_SECONDS = 2.0
+
+
+def clear_webhook_caches():
+    """Clear process-local webhook dedupe claims and redelivery tracking (for tests)."""
+    with _job_claims_lock:
+        _job_claims.clear()
+    _redelivered_ids.clear()
+
+
+def _op_identity(op):
+    """Stable key identifying a tracked GCE create operation."""
+    return (
+        op.get("project_id") or "",
+        op.get("zone") or "",
+        op.get("op_name") or "",
+    )
+
+
+def _retry_identity(item):
+    """Stable key identifying a tracked queued retry entry."""
+    app_key = item.get("app_key") or "default"
+    scope_name = item.get("repo") or item.get("org") or ""
+    job_id = item.get("job_id")
+    if job_id is not None:
+        return (app_key, scope_name, job_id)
+    return (app_key, scope_name, f"ts:{item.get('created_at')}", item.get("template_name") or "")
+
+
+def _job_claim_key(app_key, repo_name, org_name, job_id):
+    return (app_key or "default", repo_name or org_name or "", job_id)
+
+
+def _try_acquire_job_claim(claim_key):
+    """Atomically claim a job_id in process memory; return (acquired, existing_runner_name)."""
+    now = time.monotonic()
+    with _job_claims_lock:
+        expired = [k for k, (exp, _) in _job_claims.items() if exp <= now]
+        for k in expired:
+            _job_claims.pop(k, None)
+        existing = _job_claims.get(claim_key)
+        if existing is not None:
+            return False, existing[1]
+        _job_claims[claim_key] = (now + JOB_CLAIM_TTL_SECONDS, None)
+        return True, None
+
+
+def _update_job_claim(claim_key, runner_name):
+    now = time.monotonic()
+    with _job_claims_lock:
+        if claim_key in _job_claims:
+            _job_claims[claim_key] = (now + JOB_CLAIM_TTL_SECONDS, runner_name)
+
+
+def _release_job_claim(claim_key):
+    with _job_claims_lock:
+        _job_claims.pop(claim_key, None)
 
 
 class WebhookService:
@@ -96,17 +157,50 @@ class WebhookService:
                     template_name,
                     delivery_id,
                 )
-                instance_name = self._handle_queued_job(
-                    template_name,
-                    repo_name,
-                    org_name,
-                    delivery_id=delivery_id,
-                    job_id=job_id,
-                    run_id=run_id,
-                    job_url=job_url,
-                )
-                if instance_name is None and self.pool_store.is_persistent and (org_name or repo_name):
-                    return {"action": "queued", "runner_name": None}
+                claim_key = None
+                if job_id is not None:
+                    claim_key = _job_claim_key(self.app_key, repo_name, org_name, job_id)
+                    acquired, existing_runner = _try_acquire_job_claim(claim_key)
+                    if not acquired:
+                        logger.info(
+                            "Skipping duplicate queued webhook for job %s (already claimed: %s), delivery_id: %s",
+                            job_id,
+                            existing_runner,
+                            delivery_id,
+                        )
+                        return {"action": "deduped", "runner_name": existing_runner}
+                    existing_inflight = self._find_inflight_runner_for_job(self.app_key, repo_name, job_id)
+                    if existing_inflight:
+                        _update_job_claim(claim_key, existing_inflight)
+                        logger.info(
+                            "Skipping duplicate queued webhook for job %s (inflight runner: %s), delivery_id: %s",
+                            job_id,
+                            existing_inflight,
+                            delivery_id,
+                        )
+                        return {"action": "deduped", "runner_name": existing_inflight}
+                try:
+                    instance_name = self._handle_queued_job(
+                        template_name,
+                        repo_name,
+                        org_name,
+                        delivery_id=delivery_id,
+                        job_id=job_id,
+                        run_id=run_id,
+                        job_url=job_url,
+                    )
+                except Exception:
+                    if claim_key is not None:
+                        _release_job_claim(claim_key)
+                    raise
+                if instance_name is None:
+                    if claim_key is not None:
+                        _release_job_claim(claim_key)
+                    if self.pool_store.is_persistent and (org_name or repo_name):
+                        return {"action": "queued", "runner_name": None}
+                    return {"action": "created", "runner_name": None}
+                if claim_key is not None:
+                    _update_job_claim(claim_key, instance_name)
                 return {"action": "created", "runner_name": instance_name}
             logger.warning(
                 "No matching gcp- label prefix found for labels %s. Ignoring job. delivery_id: %s",
@@ -173,6 +267,28 @@ class WebhookService:
             elif err.is_quota_exceeded:
                 set_cooldown(project_id, zone=None, reason="quota")
 
+    def _find_inflight_runner_for_job(self, app_key, repo_name, job_id):
+        """Return an existing inflight runner name for (app_key, repo, job_id), if any."""
+        if not self.pool_store.is_persistent or job_id is None:
+            return None
+        try:
+            pending_doc, _ = self.pool_store.load_pending()
+        except Exception as e:
+            logger.warning("Failed to check pending inflight ops for job %s: %s", job_id, e)
+            return None
+        now = time.time()
+        for op in pending_doc.get("inflight_ops") or []:
+            created_at = float(op.get("created_at") or 0.0)
+            if created_at and (now - created_at) > STALE_PENDING_SECONDS:
+                continue
+            if (
+                op.get("job_id") == job_id
+                and (op.get("app_key") or "default") == (app_key or "default")
+                and (op.get("repo") or "") == (repo_name or "")
+            ):
+                return op.get("instance_name")
+        return None
+
     def _record_inflight_op(
         self, op_name, pool_key, project_id, zone, instance_name, runner_id,
         template_name, repo_name, org_name, app_key, job_id, run_id=None, job_url=""
@@ -198,7 +314,7 @@ class WebhookService:
         try:
             self.pool_store.mutate_pending(lambda doc: doc["inflight_ops"].append(entry))
         except Exception as e:
-            logger.warning("Failed to record inflight op %s: %s", op_name, e)
+            logger.error("pending_write_failure for inflight op %s: %s", op_name, e)
 
     def _record_queued_retry(
         self, template_name, repo_name, org_name, app_key, job_id, run_id=None, job_url=""
@@ -215,16 +331,20 @@ class WebhookService:
             "job_url": job_url,
             "created_at": time.time(),
         }
+        target_key = _retry_identity(entry)
 
         def _append_unique(doc):
-            if job_id is not None and any(r.get("job_id") == job_id for r in doc["queued_retries"]):
+            if job_id is not None and any(
+                _retry_identity(r) == target_key for r in (doc.get("queued_retries") or [])
+            ):
                 return
             doc["queued_retries"].append(entry)
 
         try:
             self.pool_store.mutate_pending(_append_unique)
         except Exception as e:
-            logger.warning("Failed to record queued retry for job %s: %s", job_id, e)
+            logger.error("pending_write_failure for queued retry job %s: %s", job_id, e)
+            raise
 
     def _handle_queued_job(
         self,
@@ -291,10 +411,20 @@ class WebhookService:
                     logger.warning("Webhook failover deadline reached for %s, delivery_id: %s", template_name, delivery_id)
                     break
                 attempted_any = True
+                remaining_budget = (deadline - time.monotonic()) if deadline is not None else None
+                if remaining_budget is not None and remaining_budget <= 0:
+                    logger.warning("Webhook failover budget exhausted for %s, delivery_id: %s", template_name, delivery_id)
+                    break
                 try:
-                    template = self.gcloud_client.find_template(
-                        template_name, project_id=pool.project_id, region=pool.region
-                    )
+                    if remaining_budget is not None:
+                        with request_deadline(remaining_budget):
+                            template = self.gcloud_client.find_template(
+                                template_name, project_id=pool.project_id, region=pool.region
+                            )
+                    else:
+                        template = self.gcloud_client.find_template(
+                            template_name, project_id=pool.project_id, region=pool.region
+                        )
                 except Exception as e:
                     logger.error(
                         "Template lookup failed on pool %s (%s/%s): %s, delivery_id: %s",
@@ -318,22 +448,52 @@ class WebhookService:
                     continue
 
                 instance_name = self.gcloud_client.new_instance_name(template, pool_key=pool.key)
-                jit_config, runner_id = active_gh.generate_jit_config(
-                    instance_name, [template_name], delivery_id=delivery_id, **scope
-                )
-                try:
-                    created_name = self.gcloud_client.create_runner_instance(
-                        jit_config,
-                        template,
-                        instance_name,
-                        repo_name,
-                        delivery_id=delivery_id,
-                        runner_label=template_name,
-                        wait_for_operation=wait_for_operation,
-                        project_id=pool.project_id,
-                        zone=zone,
-                        app_key=active_app_key if is_multi_app_configured() else None,
+                remaining_budget = (deadline - time.monotonic()) if deadline is not None else None
+                if remaining_budget is not None and remaining_budget <= 0:
+                    logger.warning(
+                        "Webhook failover budget exhausted before JIT for %s, delivery_id: %s",
+                        template_name,
+                        delivery_id,
                     )
+                    break
+                if remaining_budget is not None:
+                    with request_deadline(remaining_budget):
+                        jit_config, runner_id = active_gh.generate_jit_config(
+                            instance_name, [template_name], delivery_id=delivery_id, **scope
+                        )
+                else:
+                    jit_config, runner_id = active_gh.generate_jit_config(
+                        instance_name, [template_name], delivery_id=delivery_id, **scope
+                    )
+                attempt_request_id = str(uuid.uuid4())
+                try:
+                    create_kwargs = {
+                        "delivery_id": delivery_id,
+                        "runner_label": template_name,
+                        "wait_for_operation": wait_for_operation,
+                        "project_id": pool.project_id,
+                        "zone": zone,
+                        "app_key": active_app_key if is_multi_app_configured() else None,
+                        "request_id": attempt_request_id,
+                    }
+                    remaining_budget = (deadline - time.monotonic()) if deadline is not None else None
+                    if remaining_budget is not None:
+                        with request_deadline(max(0.5, remaining_budget)):
+                            created_name = self.gcloud_client.create_runner_instance(
+                                jit_config,
+                                template,
+                                instance_name,
+                                repo_name,
+                                **create_kwargs,
+                            )
+                    else:
+                        created_name = self.gcloud_client.create_runner_instance(
+                            jit_config,
+                            template,
+                            instance_name,
+                            repo_name,
+                            **create_kwargs,
+                        )
                 except Exception as e:
                     self._safe_delete_jit_runner(active_gh, runner_id, scope, delivery_id)
                     self._record_cooldown_if_capacity_error(e, pool.project_id, zone)
@@ -514,11 +674,13 @@ class WebhookService:
         if not inflight and not retries:
             return []
 
-        remaining_ops = []
+        resolved_op_keys = set()
         new_retries = []
         for op in inflight:
+            op_key = _op_identity(op)
             created_at = float(op.get("created_at") or 0.0)
             if created_at and (now - created_at) > STALE_PENDING_SECONDS:
+                resolved_op_keys.add(op_key)
                 continue
             try:
                 status_info = self.gcloud_client.get_zone_operation(
@@ -526,19 +688,18 @@ class WebhookService:
                 )
             except GCEApiError as e:
                 if e.is_not_found:
+                    resolved_op_keys.add(op_key)
                     continue
-                remaining_ops.append(op)
                 continue
             except Exception as e:
                 logger.warning("Failed to inspect inflight op %s: %s", op.get("op_name"), e)
-                remaining_ops.append(op)
                 continue
 
             if status_info["status"] != "DONE":
                 # Keep waiting while GCE operation is still PENDING/RUNNING; never delete JIT or double-spawn.
-                remaining_ops.append(op)
                 continue
 
+            resolved_op_keys.add(op_key)
             if status_info["error"] is None:
                 continue
 
@@ -588,27 +749,27 @@ class WebhookService:
                     }
                 )
 
-        all_retries = retries + new_retries
-        remaining_retries = []
+        resolved_retry_keys = set()
+        added_retries = []
         created = []
-        for item in all_retries:
+
+        def _process_retry_item(item):
             created_at = float(item.get("created_at") or 0.0)
             if created_at and (now - created_at) > STALE_PENDING_SECONDS:
-                continue
+                return True, None
             entry_app_key = item.get("app_key")
             gh_client = gh_clients.get(entry_app_key) if entry_app_key else default_gh
             if gh_client is None:
                 logger.warning("Dropping queued retry for unknown app_key %r", entry_app_key)
-                continue
+                return True, None
             if item.get("repo") and item.get("job_id") is not None:
                 try:
                     status = gh_client.get_job_status(item["repo"], item["job_id"])
                     if status != "queued":
-                        continue
+                        return True, None
                 except Exception as e:
                     logger.warning("Reconcile job status check failed for %s: %s", item.get("job_id"), e)
-                    remaining_retries.append(item)
-                    continue
+                    return False, None
             try:
                 name = self._handle_queued_job(
                     item["template_name"],
@@ -623,18 +784,49 @@ class WebhookService:
                     app_key=item.get("app_key", "default"),
                 )
                 if name:
-                    created.append(name)
-                else:
-                    remaining_retries.append(item)
+                    return True, name
+                return False, None
             except Exception as e:
                 logger.error("Reconcile retry failed for %s: %s", item.get("repo"), e)
-                remaining_retries.append(item)
+                return False, None
 
-        def _update_pending(doc):
-            doc["inflight_ops"] = remaining_ops
-            doc["queued_retries"] = remaining_retries
+        for item in retries:
+            done, spawned = _process_retry_item(item)
+            if spawned:
+                created.append(spawned)
+            if done:
+                resolved_retry_keys.add(_retry_identity(item))
 
-        self.pool_store.mutate_pending(_update_pending)
+        for item in new_retries:
+            done, spawned = _process_retry_item(item)
+            if spawned:
+                created.append(spawned)
+            elif not done:
+                added_retries.append(item)
+
+        if resolved_op_keys or resolved_retry_keys or added_retries:
+            def _merge_pending(doc):
+                doc["inflight_ops"] = [
+                    op for op in (doc.get("inflight_ops") or [])
+                    if _op_identity(op) not in resolved_op_keys
+                ]
+                kept_retries = [
+                    r for r in (doc.get("queued_retries") or [])
+                    if _retry_identity(r) not in resolved_retry_keys
+                ]
+                existing_keys = {
+                    _retry_identity(r) for r in kept_retries if r.get("job_id") is not None
+                }
+                for item in added_retries:
+                    key = _retry_identity(item)
+                    if item.get("job_id") is not None and key in existing_keys:
+                        continue
+                    kept_retries.append(item)
+                    if item.get("job_id") is not None:
+                        existing_keys.add(key)
+                doc["queued_retries"] = kept_retries
+
+            self.pool_store.mutate_pending(_merge_pending)
         return created
 
     def _sweep_single_app(self, gh_client, app_key="default"):
@@ -759,13 +951,13 @@ class WebhookService:
                 return runner_name
             except Exception as e:
                 logger.error("Failed to delete runner %s: %s, delivery_id: %s", runner_name, str(e), delivery_id)
-                return runner_name
+                raise
 
         pool_key = parse_runner_pool_key(runner_name)
         if pool_key:
             pool = self.pool_store.get_pool(pool_key)
             if pool:
-                had_error = False
+                last_error = None
                 for zone in pool.zones:
                     try:
                         deleted = self.gcloud_client.delete_runner_instance(
@@ -793,7 +985,7 @@ class WebhookService:
                             )
                             return runner_name
                     except Exception as e:
-                        had_error = True
+                        last_error = e
                         logger.error(
                             "Failed to delete runner %s in %s/%s: %s, delivery_id: %s",
                             runner_name,
@@ -802,7 +994,9 @@ class WebhookService:
                             e,
                             delivery_id,
                         )
-                if pool.zones and not had_error:
+                if last_error is not None:
+                    raise last_error
+                if pool.zones:
                     self._emit_analytics(
                         pool_key=pool.key,
                         project_id=pool.project_id,
@@ -823,6 +1017,7 @@ class WebhookService:
 
         # Legacy runner name without pool_key: try configured pools until found/deleted (404 ignored).
         seen_targets = set()
+        last_legacy_error = None
         for pool in self.pool_store.get_pools(include_archived=True):
             for zone in pool.zones:
                 target = (pool.project_id, zone)
@@ -855,6 +1050,7 @@ class WebhookService:
                         )
                         return runner_name
                 except Exception as e:
+                    last_legacy_error = e
                     logger.error(
                         "Failed legacy delete of %s in %s/%s: %s, delivery_id: %s",
                         runner_name,
@@ -863,4 +1059,6 @@ class WebhookService:
                         e,
                         delivery_id,
                     )
+        if last_legacy_error is not None:
+            raise last_legacy_error
         return runner_name
