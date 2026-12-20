@@ -683,6 +683,28 @@ class TestGitHubClientEnhancements:
         res_502 = client.redeliver_failed_webhooks(now_ts - 300.0, now=now_ts)
         assert res_502 == [201]
         assert client.last_delivery_cutoff == now_ts - 100.0
+        assert client.last_delivery_truncated is False
+
+        # Ancient (>30m) persistent 500 is bounded by MAX_DELIVERY_HOLD_SECONDS (1800s) so it never pins forever.
+        GitHubClient.clear_caches()
+        t_3600s = (now_dt - timedelta(seconds=3600)).isoformat().replace("+00:00", "Z")
+        page_old_500 = MagicMock()
+        page_old_500.links = {}
+        page_old_500.json.return_value = [
+            {
+                "id": 2020,
+                "guid": "g-old-500",
+                "event": "workflow_job",
+                "status_code": 500,
+                "delivered_at": t_3600s,
+            }
+        ]
+        mock_get.return_value = page_old_500
+        resp_500 = MagicMock()
+        resp_500.status_code = 500
+        mock_post.side_effect = req.HTTPError("500 Internal Server Error", response=resp_500)
+        client.redeliver_failed_webhooks(now_ts - 4000.0, now=now_ts)
+        assert client.last_delivery_cutoff == now_ts - 1800.0
 
         # Case 2: Permanent 404 on /attempts does NOT hold cutoff back forever.
         GitHubClient.clear_caches()
@@ -727,4 +749,6 @@ class TestGitHubClientEnhancements:
             res_trunc = client.redeliver_failed_webhooks(now_ts - 300.0, now=now_ts)
         assert res_trunc == []
         assert client.last_delivery_cutoff is None
+        assert client.last_delivery_truncated is True
+        assert client.last_delivery_post_sweep_cutoff == now_ts - 20.0
         assert any("holding delivery watermark" in r.message for r in caplog.records)

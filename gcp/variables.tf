@@ -90,7 +90,7 @@ variable "secret_key_secret" {
 }
 
 variable "github_apps_secret" {
-  description = "Optional pre-populated Secret Manager secret ID passed via GITHUB_APPS_SECRET for multi-app hot-reload"
+  description = "Optional pre-populated Secret Manager secret ID mounted as GITHUB_APPS_JSON and passed via GITHUB_APPS_SECRET for multi-app hot-reload"
   type        = string
   default     = ""
   nullable    = false

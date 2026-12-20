@@ -19,6 +19,7 @@ DEFAULT_RUNNER_GROUP_ID = 1  # GitHub's built-in "Default" runner group
 TOKEN_REFRESH_MARGIN = 300  # refresh 5 minutes before expiry
 DEFAULT_TOKEN_TTL = 3300  # 55 minutes when expires_at is absent
 DELIVERY_CUTOFF_SECONDS = 20.0
+MAX_DELIVERY_HOLD_SECONDS = 1800.0
 MAX_DELIVERY_PAGES = 10
 MAX_REDELIVERY_ATTEMPTS = 2
 MAX_TRACKED_REDELIVERIES = 2048
@@ -82,6 +83,8 @@ class GitHubClient:
         self.runner_group = (raw_group or "").strip()
         self._runner_group_ids = {}
         self.last_delivery_cutoff = None
+        self.last_delivery_truncated = False
+        self.last_delivery_post_sweep_cutoff = None
 
         if not all([self.app_id, self.installation_id]) or not (self.private_key_path or self.private_key):
             logger.warning("GitHub App configuration missing.")
@@ -368,6 +371,8 @@ class GitHubClient:
         now_ts = float(now if now is not None else datetime.now(timezone.utc).timestamp())
         cutoff = now_ts - DELIVERY_CUTOFF_SECONDS
         self.last_delivery_cutoff = None
+        self.last_delivery_truncated = False
+        self.last_delivery_post_sweep_cutoff = None
 
         headers = self._app_jwt_headers()
         app_scope = str(self.app_id or self.app_key)
@@ -514,12 +519,18 @@ class GitHubClient:
             url = next_url
             params = None
 
+        if earliest_failed_retry_ts is not None:
+            bounded_fail_ts = max(now_ts - MAX_DELIVERY_HOLD_SECONDS, earliest_failed_retry_ts)
+            effective_cutoff = min(cutoff, bounded_fail_ts)
+        else:
+            effective_cutoff = cutoff
+
+        self.last_delivery_truncated = bool(truncated)
+        self.last_delivery_post_sweep_cutoff = effective_cutoff
         if truncated:
             self.last_delivery_cutoff = None
-        elif earliest_failed_retry_ts is not None:
-            self.last_delivery_cutoff = min(cutoff, earliest_failed_retry_ts)
         else:
-            self.last_delivery_cutoff = cutoff
+            self.last_delivery_cutoff = effective_cutoff
         return redelivered
 
     def delete_runner(self, runner_id, org_name=None, repo_name=None, delivery_id=None):

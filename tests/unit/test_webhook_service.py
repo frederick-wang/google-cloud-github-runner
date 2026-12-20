@@ -2379,7 +2379,10 @@ class TestRedeliveryWatermarksAndBlindGap:
     def test_reconcile_holds_watermark_on_truncated_delivery_scan_while_persisting_guid_attempts(
         self, mock_gh_class, mock_gc_class, mock_build_gh, mock_load_apps, tmp_path
     ):
-        """When last_delivery_cutoff is None (pagination truncated), watermark stays held while guid_attempts persist."""
+        # When last_delivery_cutoff is None (pagination truncated):
+        # 1) If the forced fallback sweep fails, delivery_watermarks stays held while guid_attempts persist.
+        # 2) Once the forced fallback sweep succeeds cleanly (bypassing 15-min throttle), watermark advances
+        #    so bursty apps cannot livelock permanently.
         from collections import Counter
         from app.services.app_registry import GitHubAppConfig
         from app.services.pool_service import PoolStore
@@ -2400,7 +2403,8 @@ class TestRedeliveryWatermarksAndBlindGap:
                 "queued_retries": [],
                 "delivery_watermarks": {"app1": old_wm},
                 "last_delivery_check_ts": old_wm,
-                "last_full_sweep_ts": t1 + 1000.0,
+                "last_full_sweep_by_app": {"app1": t1 - 60.0},
+                "last_full_sweep_ts": t1 - 60.0,
             }
         )
         mock_load_apps.return_value = [
@@ -2408,7 +2412,8 @@ class TestRedeliveryWatermarksAndBlindGap:
         ]
         gh = Mock()
         gh.last_delivery_cutoff = None
-        gh.list_runner_jobs_snapshot.return_value = {"queued": [], "in_progress_counts": Counter()}
+        gh.last_delivery_post_sweep_cutoff = t1 - 20.0
+        gh.list_runner_jobs_snapshot.side_effect = RuntimeError("temporary GitHub 502 during sweep")
 
         def _fake_truncated_redeliver(since, attempted, guid_attempts=None):
             if isinstance(guid_attempts, dict):
@@ -2422,6 +2427,246 @@ class TestRedeliveryWatermarksAndBlindGap:
         with patch("app.services.webhook_service.time.time", return_value=t1):
             service.reconcile_queued_jobs()
 
-        pending_after, _ = store.load_pending()
-        assert pending_after["delivery_watermarks"]["app1"] == old_wm
-        assert pending_after["redelivery_attempts"]["app1"]["guid-partial-ok"]["count"] == 1
+        # Sweep was forced despite fresh last_full_sweep_by_app, failed -> watermark stays held, guid_attempts persisted.
+        assert gh.list_runner_jobs_snapshot.call_count == 1
+        pending_after_fail, _ = store.load_pending()
+        assert pending_after_fail["delivery_watermarks"]["app1"] == old_wm
+        assert pending_after_fail["redelivery_attempts"]["app1"]["guid-partial-ok"]["count"] == 1
+
+        # Next tick: fallback sweep succeeds cleanly -> watermark advances to post-sweep cutoff (no livelock).
+        gh.list_runner_jobs_snapshot.side_effect = None
+        gh.list_runner_jobs_snapshot.return_value = {"queued": [], "in_progress_counts": Counter()}
+        with patch("app.services.webhook_service.time.time", return_value=t1 + 60.0):
+            service.reconcile_queued_jobs()
+
+        assert gh.list_runner_jobs_snapshot.call_count == 2
+        pending_after_ok, _ = store.load_pending()
+        assert pending_after_ok["delivery_watermarks"]["app1"] == t1 - 20.0
+
+    @patch("app.services.webhook_service.GCloudClient")
+    @patch("app.services.webhook_service.GitHubClient")
+    def test_sweep_skips_already_claimed_booting_job_without_starving_missed_job(
+        self, mock_gh_class, mock_gc_class, tmp_path
+    ):
+        """When job_1 is already claimed with a booting VM and job_2 missed its webhook, deficit=1 spawns job_2."""
+        from collections import Counter
+        from app.services.pool_service import PoolStore
+        import time
+
+        store = PoolStore(local_path=str(tmp_path))
+        store.save_config(
+            {
+                "pools": [
+                    {
+                        "key": "p1",
+                        "project_id": "example-p1",
+                        "zones": ["us-central1-a"],
+                        "weight": 100,
+                        "enabled": True,
+                    }
+                ]
+            }
+        )
+        store.save_pending({"inflight_ops": [], "queued_retries": []})
+
+        # job_1 was already spawned via webhook and its VM is booting in GCE.
+        ok1, gen1, _ = store.try_acquire_job_claim("default", "owner/repo", 6001, ttl_seconds=90.0, now=time.time())
+        assert ok1 is True
+        store.finalize_job_claim(
+            "default",
+            "owner/repo",
+            6001,
+            "gcp-runner-p1-1111111111111111",
+            expected_generation=gen1,
+            ttl_seconds=1800.0,
+        )
+
+        gh = mock_gh_class.return_value
+        gh.list_runner_jobs_snapshot.return_value = {
+            "queued": [
+                {
+                    "template": "gcp-mid",
+                    "repo": "owner/repo",
+                    "org": None,
+                    "job_id": 6001,
+                    "created_at": "2020-01-01T00:00:00Z",
+                },
+                {
+                    "template": "gcp-mid",
+                    "repo": "owner/repo",
+                    "org": None,
+                    "job_id": 6002,
+                    "created_at": "2020-01-01T00:00:00Z",
+                },
+            ],
+            "in_progress_counts": Counter(),
+        }
+        mock_gc_class.return_value.list_runner_status_snapshot.return_value = {
+            "booting": Counter({"gcp-mid": 1}),
+            "running": Counter(),
+            "names": {"gcp-runner-p1-1111111111111111"},
+        }
+
+        service = WebhookService(pool_store=store)
+        service._handle_queued_job = Mock(return_value="gcp-runner-p1-2222222222222222")
+
+        created, clean = service._sweep_single_app_with_status(gh, app_key="default")
+        assert clean is True
+        assert created == ["gcp-runner-p1-2222222222222222"]
+        service._handle_queued_job.assert_called_once()
+        assert service._handle_queued_job.call_args.kwargs["job_id"] == 6002
+
+    @patch("app.services.webhook_service.AnalyticsService")
+    @patch("app.services.webhook_service.load_github_apps")
+    @patch("app.services.webhook_service.build_github_client")
+    @patch("app.services.webhook_service.GCloudClient")
+    @patch("app.services.webhook_service.GitHubClient")
+    def test_scheduled_vs_interactive_reconcile_wait_and_analytics_prune(
+        self, mock_gh_class, mock_gc_class, mock_build_gh, mock_load_apps, mock_analytics_cls, tmp_path
+    ):
+        """Scheduled 150s reconcile uses wait_for_operation=True (>=40s left) and prunes; interactive skips both."""
+        from collections import Counter
+        from app.services.app_registry import GitHubAppConfig
+        from app.services.pool_service import PoolStore
+        import time
+
+        store = PoolStore(local_path=str(tmp_path))
+        store.save_config(
+            {
+                "analytics_firestore_enabled": True,
+                "pools": [
+                    {"key": "p1", "project_id": "example-p1", "zones": ["us-central1-a"], "weight": 100, "enabled": True}
+                ],
+            }
+        )
+        now = time.time()
+        store.save_pending(
+            {
+                "inflight_ops": [],
+                "queued_retries": [
+                    {
+                        "template_name": "gcp-mid",
+                        "repo": "o/r",
+                        "org": None,
+                        "app_key": "default",
+                        "job_id": 7001,
+                        "created_at": now,
+                    }
+                ],
+                "last_delivery_check_ts": now,
+                "last_full_sweep_ts": now,
+            }
+        )
+        mock_load_apps.return_value = [
+            GitHubAppConfig(key="default", app_id="1", installation_id="10", private_key="P", webhook_secret="S")
+        ]
+        gh = Mock()
+        gh.get_job_status.return_value = "queued"
+        gh.list_runner_jobs_snapshot.return_value = {"queued": [], "in_progress_counts": Counter()}
+        mock_build_gh.return_value = gh
+
+        service = WebhookService(pool_store=store)
+        seen_waits = []
+
+        def _fake_spawn(*args, **kwargs):
+            seen_waits.append(kwargs.get("wait_for_operation"))
+            return "gcp-runner-p1-scheduled"
+
+        service._handle_queued_job = Mock(side_effect=_fake_spawn)
+
+        # Scheduled 150s tick (non-interactive): wait_for_operation=True and maybe_prune() runs.
+        res_sched = service.reconcile_queued_jobs(force_sweep=False, max_duration_seconds=150.0)
+        assert res_sched == ["gcp-runner-p1-scheduled"]
+        assert seen_waits == [True]
+        mock_analytics_cls.return_value.maybe_prune.assert_called_once()
+
+        # Interactive /admin/reconcile tick (25s, interactive=True): wait_for_operation=False and skips maybe_prune().
+        mock_analytics_cls.return_value.maybe_prune.reset_mock()
+        seen_waits.clear()
+        store.save_pending(
+            {
+                "inflight_ops": [],
+                "queued_retries": [
+                    {
+                        "template_name": "gcp-mid",
+                        "repo": "o/r",
+                        "org": None,
+                        "app_key": "default",
+                        "job_id": 7002,
+                        "created_at": now,
+                    }
+                ],
+                "last_delivery_check_ts": now,
+                "last_full_sweep_ts": now,
+            }
+        )
+        res_inter = service.reconcile_queued_jobs(force_sweep=False, max_duration_seconds=25.0, interactive=True)
+        assert res_inter == ["gcp-runner-p1-scheduled"]
+        assert seen_waits == [False]
+        mock_analytics_cls.return_value.maybe_prune.assert_not_called()
+
+    @patch("app.services.webhook_service.AnalyticsService")
+    @patch("app.services.webhook_service.GCloudClient")
+    @patch("app.services.webhook_service.GitHubClient")
+    def test_job_claim_finalizes_before_recording_inflight_op_and_deferred_analytics(
+        self, mock_gh_class, mock_gc_class, mock_analytics_cls, tmp_path
+    ):
+        """claims/*.json must have status=spawned and runner_name BEFORE inflight_ops or analytics run."""
+        from app.services.pool_service import PoolStore
+        import json
+
+        store = PoolStore(local_path=str(tmp_path))
+        store.save_config(
+            {
+                "analytics_firestore_enabled": True,
+                "pools": [
+                    {
+                        "key": "p1",
+                        "project_id": "example-p1",
+                        "zones": ["us-central1-a"],
+                        "weight": 100,
+                        "enabled": True,
+                    }
+                ],
+            }
+        )
+        tpl = Mock(name="gcp-mid-20260101000000", self_link="https://tpl")
+        tpl.name = "gcp-mid-20260101000000"
+        mock_gc = mock_gc_class.return_value
+        mock_gc.find_template.return_value = tpl
+        mock_gc.new_instance_name.return_value = "gcp-runner-p1-ordered11112222"
+        mock_gc.create_runner_instance.return_value = "gcp-runner-p1-ordered11112222"
+        mock_gc.last_operation_name = "op-order-1"
+        mock_gc.last_operation_status = "RUNNING"
+        mock_gh_class.return_value.generate_jit_config.return_value = ("jit-order", 88)
+
+        observed = []
+        claim_path = tmp_path / "claims" / "default-owner-repo-9901.json"
+        orig_mutate = store.mutate_pending
+
+        def _spy_mutate(mutator_fn, *args, **kwargs):
+            claim_doc = json.loads(claim_path.read_text(encoding="utf-8"))
+            observed.append(("mutate_pending", claim_doc["status"], claim_doc["runner_name"]))
+            return orig_mutate(mutator_fn, *args, **kwargs)
+
+        def _spy_analytics(event, timeout=1.5):
+            claim_doc = json.loads(claim_path.read_text(encoding="utf-8"))
+            observed.append(("analytics", claim_doc["status"], claim_doc["runner_name"]))
+
+        store.mutate_pending = _spy_mutate
+        mock_analytics_cls.return_value.record_event.side_effect = _spy_analytics
+
+        service = WebhookService(pool_store=store)
+        res = service.handle_workflow_job(
+            {
+                "action": "queued",
+                "workflow_job": {"id": 9901, "labels": ["gcp-mid"]},
+                "repository": {"full_name": "owner/repo"},
+            },
+            delivery_id="d-order",
+        )
+        assert res == {"action": "created", "runner_name": "gcp-runner-p1-ordered11112222"}
+        assert observed == [
+            ("mutate_pending", "spawned", "gcp-runner-p1-ordered11112222"),
+            ("analytics", "spawned", "gcp-runner-p1-ordered11112222"),
+        ]
