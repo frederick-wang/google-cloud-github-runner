@@ -376,3 +376,56 @@ class TestComputeRetryAndRequestId:
         _, kwargs = mock_session.request.call_args
         assert uuid.UUID(kwargs["params"]["requestId"]).version == 4
         assert 0.5 <= kwargs["timeout"] <= 2.5
+
+    def test_wait_for_operation_running_and_timeout_leave_operation_in_flight(self, mock_env_vars, mock_session):
+        """/wait returning RUNNING or timing out after insert succeeded returns instance name with RUNNING status."""
+        import requests
+
+        template = TemplateRef(name="gcp-mid-20260101000001", self_link="https://example/tpl")
+        client = GCloudClient()
+
+        # Case 1: /wait returns HTTP 200 but operation is still RUNNING.
+        mock_session.request.side_effect = [
+            _mock_response(200, {"name": "op-still-running", "status": "PENDING"}),
+            _mock_response(200, {"name": "op-still-running", "status": "RUNNING"}),
+        ]
+        name1 = client.create_runner_instance("jit", template, "gcp-runner-run1", wait_for_operation=True)
+        assert name1 == "gcp-runner-run1"
+        assert client.last_operation_name == "op-still-running"
+        assert client.last_operation_status == "RUNNING"
+
+        # Case 2: /wait raises client Timeout after insert succeeded.
+        mock_session.request.side_effect = [
+            _mock_response(200, {"name": "op-wait-timeout", "status": "PENDING"}),
+            requests.ReadTimeout("wait timed out"),
+        ]
+        name2 = client.create_runner_instance("jit", template, "gcp-runner-run2", wait_for_operation=True)
+        assert name2 == "gcp-runner-run2"
+        assert client.last_operation_name == "op-wait-timeout"
+        assert client.last_operation_status == "RUNNING"
+
+    def test_list_runner_status_snapshot_normalizes_dotted_labels_and_returns_names(self, mock_env_vars, mock_session):
+        """list_runner_status_snapshot normalizes gha-runner labels and returns visible instance names."""
+        mock_session.request.return_value = _mock_response(
+            200,
+            {
+                "items": [
+                    {
+                        "name": "gcp-runner-p1-1",
+                        "status": "PROVISIONING",
+                        "labels": {"gha-runner": "gcp-ubuntu-24.04"},
+                    },
+                    {
+                        "name": "gcp-runner-p1-2",
+                        "status": "RUNNING",
+                        "labels": {"gha-runner": "gcp-ubuntu-24-04"},
+                    },
+                ]
+            },
+        )
+        client = GCloudClient()
+        snap = client.list_runner_status_snapshot()
+        assert snap["booting"]["gcp-ubuntu-24-04"] == 1
+        assert snap["running"]["gcp-ubuntu-24-04"] == 1
+        assert snap["names"] == {"gcp-runner-p1-1", "gcp-runner-p1-2"}
+        assert mock_session.request.call_count == 1

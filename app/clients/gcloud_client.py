@@ -13,6 +13,7 @@ import uuid
 
 import google.auth
 from google.auth.transport.requests import AuthorizedSession
+import requests
 from requests.adapters import HTTPAdapter
 from urllib3.util.retry import Retry
 
@@ -149,6 +150,7 @@ class GCloudClient:
         self.zone = zone if zone is not None else os.environ.get("GOOGLE_CLOUD_ZONE", "us-central1-a")
         self.region = region_from_zone(self.zone)
         self.last_operation_name = ""
+        self.last_operation_status = ""
 
         if not self.project_id:
             logger.warning("GOOGLE_CLOUD_PROJECT not set. GCloudClient will not work correctly.")
@@ -240,7 +242,7 @@ class GCloudClient:
             if cached and cached[0] > now:
                 return cached[1]
 
-        prefix = template_name.replace(".", "-")
+        prefix = sanitize_label_value(template_name)
         pattern = re.compile(f"^{re.escape(prefix)}-\\d{{14,}}[a-z0-9]*$")
 
         items = self.list_templates(project_id=proj, region=reg)
@@ -337,6 +339,8 @@ class GCloudClient:
             "requestId": request_id or str(uuid.uuid4()),
         }
 
+        self.last_operation_name = ""
+        self.last_operation_status = ""
         try:
             operation = self._request(
                 "POST",
@@ -346,6 +350,7 @@ class GCloudClient:
             )
             op_name = operation.get("name", "")
             self.last_operation_name = op_name
+            self.last_operation_status = operation.get("status", "")
             logger.info(
                 "Instance creation operation started: %s, delivery_id: %s",
                 op_name,
@@ -355,14 +360,28 @@ class GCloudClient:
             if sync_err is not None:
                 raise sync_err
             if wait_for_operation and op_name:
-                waited = self._request(
-                    "POST",
-                    f"/projects/{proj}/zones/{target_zone}/operations/{op_name}/wait",
-                    timeout=WAIT_OPERATION_TIMEOUT,
-                )
-                wait_err = _extract_operation_error(waited)
-                if wait_err is not None:
-                    raise wait_err
+                try:
+                    waited = self._request(
+                        "POST",
+                        f"/projects/{proj}/zones/{target_zone}/operations/{op_name}/wait",
+                        timeout=WAIT_OPERATION_TIMEOUT,
+                    )
+                except (requests.RequestException, TimeoutError, GCEApiError) as wait_err:
+                    logger.warning(
+                        "Operation wait did not complete cleanly after insert succeeded for %s (%s): %s; "
+                        "leaving operation in flight",
+                        instance_name,
+                        op_name,
+                        wait_err,
+                    )
+                    self.last_operation_status = "RUNNING"
+                    return instance_name
+                wait_op_err = _extract_operation_error(waited)
+                if wait_op_err is not None:
+                    raise wait_op_err
+                self.last_operation_status = (
+                    waited.get("status") if isinstance(waited, dict) else ""
+                ) or "RUNNING"
             return instance_name
         except Exception as e:
             logger.error(
@@ -421,20 +440,30 @@ class GCloudClient:
                 break
         return instances
 
-    def list_runner_status_counts(self, project_id=None, zone=None, app_key=None):
-        """Return (booting_counts, running_counts) Counters keyed by gha-runner label."""
+    def list_runner_status_snapshot(self, project_id=None, zone=None, app_key=None):
+        """Return {'booting': Counter, 'running': Counter, 'names': set} in one GCE list call."""
         booting = Counter()
         running = Counter()
+        names = set()
         for instance in self.list_runner_instances(project_id=project_id, zone=zone, app_key=app_key):
+            name = instance.get("name")
+            if name:
+                names.add(name)
             status = instance["status"]
-            template = instance["labels"].get("gha-runner")
-            if not template:
+            raw_template = (instance.get("labels") or {}).get("gha-runner")
+            if not raw_template:
                 continue
+            template = sanitize_label_value(raw_template)
             if status in ("PROVISIONING", "STAGING"):
                 booting[template] += 1
             elif status == "RUNNING":
                 running[template] += 1
-        return booting, running
+        return {"booting": booting, "running": running, "names": names}
+
+    def list_runner_status_counts(self, project_id=None, zone=None, app_key=None):
+        """Return (booting_counts, running_counts) Counters keyed by normalized gha-runner label."""
+        snap = self.list_runner_status_snapshot(project_id=project_id, zone=zone, app_key=app_key)
+        return snap["booting"], snap["running"]
 
     def list_runner_template_counts(self, project_id=None, zone=None, app_key=None):
         """Count active runner instances (PROVISIONING/STAGING/RUNNING) by gha-runner label."""

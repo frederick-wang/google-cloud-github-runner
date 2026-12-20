@@ -11,12 +11,13 @@ import time
 import uuid
 
 from app.clients import GCloudClient, GitHubClient
-from app.clients.gcloud_client import GCEApiError
+from app.clients.gcloud_client import GCEApiError, sanitize_label_value
 from app.clients.github_client import match_runner_label
 from app.services.analytics_service import AnalyticsService
 from app.services.app_registry import build_github_client, is_multi_app_configured, load_github_apps
 from app.services.pool_service import (
     PoolStore,
+    get_cooldown_remaining,
     parse_runner_pool_key,
     select_targets,
     set_cooldown,
@@ -30,6 +31,7 @@ _reconcile_lock = threading.Lock()
 _redelivered_ids = set()
 _job_claims_lock = threading.Lock()
 _job_claims = {}
+_last_nonpersistent_sweep_mono = 0.0
 
 WEBHOOK_FAILOVER_BUDGET_SECONDS = 5.5
 JOB_CLAIM_TTL_SECONDS = 90.0
@@ -41,10 +43,12 @@ ANALYTICS_EMIT_BUDGET_SECONDS = 2.0
 
 
 def clear_webhook_caches():
-    """Clear process-local webhook dedupe claims and redelivery tracking (for tests)."""
+    """Clear process-local webhook dedupe claims, redelivery tracking, and sweep throttle (for tests)."""
+    global _last_nonpersistent_sweep_mono
     with _job_claims_lock:
         _job_claims.clear()
     _redelivered_ids.clear()
+    _last_nonpersistent_sweep_mono = 0.0
 
 
 def _op_identity(op):
@@ -425,6 +429,17 @@ class WebhookService:
             with budget_ctx as deadline:
                 attempted_any = False
                 for pool, zone in targets:
+                    cooldown_secs, _ = get_cooldown_remaining(pool.project_id, zone)
+                    if cooldown_secs > 0:
+                        logger.info(
+                            "Skipping pool %s (%s/%s) due to active cooldown (%ds), delivery_id: %s",
+                            pool.key,
+                            pool.project_id,
+                            zone,
+                            cooldown_secs,
+                            delivery_id,
+                        )
+                        continue
                     if deadline is not None and attempted_any and time.monotonic() >= deadline:
                         logger.warning(
                             "Webhook failover deadline reached for %s, delivery_id: %s",
@@ -531,24 +546,27 @@ class WebhookService:
 
             if created_result is not None:
                 pool, zone, created_name, runner_id = created_result
-                if not wait_for_operation:
-                    op_name = getattr(self.gcloud_client, "last_operation_name", "")
-                    if isinstance(op_name, str) and op_name:
-                        self._record_inflight_op(
-                            op_name,
-                            pool.key,
-                            pool.project_id,
-                            zone,
-                            created_name,
-                            runner_id,
-                            template_name,
-                            repo_name,
-                            org_name,
-                            active_app_key,
-                            job_id,
-                            run_id=run_id,
-                            job_url=job_url,
-                        )
+                op_name = getattr(self.gcloud_client, "last_operation_name", "")
+                op_status = getattr(self.gcloud_client, "last_operation_status", "")
+                needs_inflight = (not wait_for_operation) or (
+                    isinstance(op_status, str) and bool(op_status) and op_status != "DONE"
+                )
+                if needs_inflight and isinstance(op_name, str) and op_name:
+                    self._record_inflight_op(
+                        op_name,
+                        pool.key,
+                        pool.project_id,
+                        zone,
+                        created_name,
+                        runner_id,
+                        template_name,
+                        repo_name,
+                        org_name,
+                        active_app_key,
+                        job_id,
+                        run_id=run_id,
+                        job_url=job_url,
+                    )
                 analytics_events.append(
                     {
                         "pool_key": pool.key,
@@ -620,6 +638,7 @@ class WebhookService:
 
     def reconcile_queued_jobs(self, force_sweep=False, max_duration_seconds=None):
         """Reconcile inflight operations, queued retries, missed webhooks, and queue deficits."""
+        global _last_nonpersistent_sweep_mono
         if not _reconcile_lock.acquire(blocking=False):
             logger.info("Reconcile already running; skipping this tick")
             return []
@@ -630,7 +649,19 @@ class WebhookService:
         )
         try:
             if not self.pool_store.is_persistent:
-                return self._sweep_single_app(self.github_client, app_key=self.app_key, deadline=deadline)
+                now_mono = time.monotonic()
+                if (
+                    not force_sweep
+                    and _last_nonpersistent_sweep_mono > 0.0
+                    and (now_mono - _last_nonpersistent_sweep_mono) < FULL_SWEEP_INTERVAL_SECONDS
+                ):
+                    return []
+                created, clean = self._sweep_single_app_with_status(
+                    self.github_client, app_key=self.app_key, deadline=deadline
+                )
+                if clean:
+                    _last_nonpersistent_sweep_mono = time.monotonic()
+                return created
 
             created = []
             now = time.time()
@@ -649,7 +680,8 @@ class WebhookService:
 
             pending_doc, _ = self.pool_store.load_pending()
             last_delivery_ts = float(pending_doc.get("last_delivery_check_ts") or 0.0)
-            last_sweep_ts = float(pending_doc.get("last_full_sweep_ts") or 0.0)
+            legacy_last_sweep_ts = float(pending_doc.get("last_full_sweep_ts") or 0.0)
+            sweep_by_app = dict(pending_doc.get("last_full_sweep_by_app") or {})
 
             if (deadline is None or time.monotonic() < deadline) and (
                 now - last_delivery_ts >= DELIVERY_CHECK_INTERVAL_SECONDS
@@ -670,21 +702,40 @@ class WebhookService:
                 if completed_all_deliveries:
                     self.pool_store.mutate_pending(lambda doc: doc.__setitem__("last_delivery_check_ts", now))
 
-            if (deadline is None or time.monotonic() < deadline) and (
-                force_sweep or (now - last_sweep_ts >= FULL_SWEEP_INTERVAL_SECONDS)
-            ):
-                completed_all_sweeps = True
+            swept_apps_clean = []
+            if deadline is None or time.monotonic() < deadline:
                 for app_key, gh_client in gh_clients.items():
+                    app_last_sweep = float(sweep_by_app.get(app_key, legacy_last_sweep_ts) or 0.0)
+                    if not force_sweep and (now - app_last_sweep) < FULL_SWEEP_INTERVAL_SECONDS:
+                        continue
                     if deadline is not None and time.monotonic() >= deadline:
-                        completed_all_sweeps = False
                         logger.warning("Reconcile duration budget reached; deferring remaining sweeps")
                         break
                     try:
-                        created.extend(self._sweep_single_app(gh_client, app_key=app_key, deadline=deadline))
+                        app_created, clean = self._sweep_single_app_with_status(
+                            gh_client, app_key=app_key, deadline=deadline
+                        )
+                        created.extend(app_created)
+                        if clean:
+                            swept_apps_clean.append(app_key)
                     except Exception as e:
                         logger.error("Reconcile full sweep failed for app %s: %s", app_key, e)
-                if completed_all_sweeps and (deadline is None or time.monotonic() < deadline):
-                    self.pool_store.mutate_pending(lambda doc: doc.__setitem__("last_full_sweep_ts", now))
+
+            if swept_apps_clean:
+                all_app_keys = set(gh_clients.keys())
+
+                def _record_clean_sweeps(doc):
+                    per_app = dict(doc.get("last_full_sweep_by_app") or {})
+                    for ak in swept_apps_clean:
+                        per_app[ak] = now
+                    doc["last_full_sweep_by_app"] = per_app
+                    if all_app_keys and all(
+                        (now - float(per_app.get(ak, 0.0) or 0.0)) < FULL_SWEEP_INTERVAL_SECONDS
+                        for ak in all_app_keys
+                    ):
+                        doc["last_full_sweep_ts"] = now
+
+                self.pool_store.mutate_pending(_record_clean_sweeps)
 
             return created
         finally:
@@ -875,36 +926,81 @@ class WebhookService:
 
     def _sweep_single_app(self, gh_client, app_key="default", deadline=None):
         """Run full queued-job deficit sweep for one GitHub App installation."""
+        created, _ = self._sweep_single_app_with_status(gh_client, app_key=app_key, deadline=deadline)
+        return created
+
+    def _sweep_single_app_with_status(self, gh_client, app_key="default", deadline=None):
+        """Run full queued-job deficit sweep and return (created_names, completed_cleanly)."""
         if deadline is not None and time.monotonic() >= deadline:
-            return []
+            return [], False
         snapshot = self._get_jobs_snapshot(gh_client)
         jobs = snapshot["queued"]
-        in_progress_counts = snapshot["in_progress_counts"]
+        raw_in_progress = snapshot["in_progress_counts"]
+        in_progress_counts = Counter()
+        for tpl_key, count in raw_in_progress.items():
+            in_progress_counts[sanitize_label_value(tpl_key)] += count
+
         cutoff = datetime.now(timezone.utc) - timedelta(seconds=30)
         by_template = {}
         for job in jobs:
-            created = job.get("created_at")
-            if created and datetime.fromisoformat(created.replace("Z", "+00:00")) > cutoff:
+            created_at = job.get("created_at")
+            if created_at and datetime.fromisoformat(created_at.replace("Z", "+00:00")) > cutoff:
                 continue
-            template = job.get("template") or match_runner_label(job.get("labels", []))
-            if template:
-                by_template.setdefault(template, []).append(job)
+            raw_template = job.get("template") or match_runner_label(job.get("labels", []))
+            if raw_template:
+                norm_template = sanitize_label_value(raw_template)
+                by_template.setdefault(norm_template, []).append((raw_template, job))
         if not by_template:
-            return []
+            return [], True
 
         if deadline is not None and time.monotonic() >= deadline:
-            return []
-        booting_counts, running_counts = self._get_vm_status_counts(app_key=app_key)
-        created = []
-        for template, template_jobs in by_template.items():
-            unmatched_vms = booting_counts.get(template, 0) + max(
-                0, running_counts.get(template, 0) - in_progress_counts.get(template, 0)
+            return [], False
+        booting_counts, running_counts, visible_names, had_list_error = self._get_vm_status_counts_detailed(
+            app_key=app_key
+        )
+        if had_list_error:
+            logger.warning(
+                "Reconcile sweep aborted for app %s due to partial GCE VM listing error (fail closed)",
+                app_key,
             )
-            deficit = len(template_jobs) - unmatched_vms
-            for job in template_jobs[: max(0, deficit)]:
+            return [], False
+
+        if self.pool_store.is_persistent:
+            try:
+                pending_doc, _ = self.pool_store.load_pending()
+            except Exception as e:
+                logger.warning(
+                    "Reconcile sweep aborted for app %s because pending.json could not be read: %s",
+                    app_key,
+                    e,
+                )
+                return [], False
+            now_ts = time.time()
+            for op in pending_doc.get("inflight_ops") or []:
+                op_created = float(op.get("created_at") or 0.0)
+                if op_created and (now_ts - op_created) > STALE_PENDING_SECONDS:
+                    continue
+                op_app = op.get("app_key")
+                if op_app and app_key and op_app != app_key:
+                    continue
+                inst_name = op.get("instance_name")
+                if inst_name and inst_name in visible_names:
+                    continue
+                op_tpl = op.get("template_name")
+                if op_tpl:
+                    booting_counts[sanitize_label_value(op_tpl)] += 1
+
+        created = []
+        had_spawn_error = False
+        for norm_template, template_entries in by_template.items():
+            unmatched_vms = booting_counts.get(norm_template, 0) + max(
+                0, running_counts.get(norm_template, 0) - in_progress_counts.get(norm_template, 0)
+            )
+            deficit = len(template_entries) - unmatched_vms
+            for raw_template, job in template_entries[: max(0, deficit)]:
                 if deadline is not None and time.monotonic() >= deadline:
                     logger.warning("Reconcile sweep duration budget reached for app %s", app_key)
-                    return created
+                    return created, False
                 try:
                     if self.pool_store.is_persistent:
                         call_kwargs = {
@@ -919,7 +1015,7 @@ class WebhookService:
                         if deadline is not None:
                             call_kwargs["request_budget_seconds"] = max(0.1, deadline - time.monotonic())
                         name = self._handle_queued_job(
-                            template,
+                            raw_template,
                             job["repo"],
                             job.get("org"),
                             **call_kwargs,
@@ -932,7 +1028,7 @@ class WebhookService:
                         if deadline is not None:
                             call_kwargs["request_budget_seconds"] = max(0.1, deadline - time.monotonic())
                         name = self._handle_queued_job(
-                            template,
+                            raw_template,
                             job["repo"],
                             job.get("org"),
                             **call_kwargs,
@@ -940,8 +1036,9 @@ class WebhookService:
                     if name:
                         created.append(name)
                 except Exception as e:
+                    had_spawn_error = True
                     logger.error("Reconcile: failed to create runner for %s: %s", job["repo"], e)
-        return created
+        return created, (not had_spawn_error)
 
     def _get_jobs_snapshot(self, gh_client=None):
         """Read queued jobs and in-progress counts, compatible with legacy unit test mocks."""
@@ -957,26 +1054,61 @@ class WebhookService:
             "in_progress_counts": Counter(),
         }
 
-    def _get_vm_status_counts(self, app_key=None):
-        """Aggregate (booting, running) VM counts across configured worker pools."""
+    def _normalize_count_map(self, counts):
+        normalized = Counter()
+        for key, value in (counts or {}).items():
+            normalized[sanitize_label_value(key)] += value
+        return normalized
+
+    def _get_vm_status_counts_detailed(self, app_key=None):
+        """Return (booting_counts, running_counts, visible_names, had_error) across worker pools."""
         if not self.pool_store.is_persistent:
+            snap = self.gcloud_client.list_runner_status_snapshot()
+            if isinstance(snap, dict) and "booting" in snap and "running" in snap:
+                return (
+                    self._normalize_count_map(snap["booting"]),
+                    self._normalize_count_map(snap["running"]),
+                    set(snap.get("names") or ()),
+                    False,
+                )
             status_counts = self.gcloud_client.list_runner_status_counts()
             if isinstance(status_counts, tuple) and len(status_counts) == 2:
-                return status_counts
-            return Counter(self.gcloud_client.list_runner_template_counts()), Counter()
+                return (
+                    self._normalize_count_map(status_counts[0]),
+                    self._normalize_count_map(status_counts[1]),
+                    set(),
+                    False,
+                )
+            return (
+                self._normalize_count_map(self.gcloud_client.list_runner_template_counts()),
+                Counter(),
+                set(),
+                False,
+            )
 
         total_booting = Counter()
         total_running = Counter()
+        visible_names = set()
+        had_error = False
         filter_app = app_key if is_multi_app_configured() else None
         for pool in self.pool_store.get_pools(include_archived=False):
             for zone in pool.zones:
                 try:
-                    booting, running = self.gcloud_client.list_runner_status_counts(
+                    snap = self.gcloud_client.list_runner_status_snapshot(
                         project_id=pool.project_id, zone=zone, app_key=filter_app
                     )
-                    total_booting.update(booting)
-                    total_running.update(running)
+                    if isinstance(snap, dict) and "booting" in snap and "running" in snap:
+                        total_booting.update(self._normalize_count_map(snap["booting"]))
+                        total_running.update(self._normalize_count_map(snap["running"]))
+                        visible_names.update(snap.get("names") or ())
+                    else:
+                        booting, running = self.gcloud_client.list_runner_status_counts(
+                            project_id=pool.project_id, zone=zone, app_key=filter_app
+                        )
+                        total_booting.update(self._normalize_count_map(booting))
+                        total_running.update(self._normalize_count_map(running))
                 except Exception as e:
+                    had_error = True
                     logger.warning(
                         "Reconcile failed to count VMs in pool %s (%s/%s): %s",
                         pool.key,
@@ -984,7 +1116,12 @@ class WebhookService:
                         zone,
                         e,
                     )
-        return total_booting, total_running
+        return total_booting, total_running, visible_names, had_error
+
+    def _get_vm_status_counts(self, app_key=None):
+        """Aggregate (booting, running) VM counts across configured worker pools."""
+        booting, running, _, _ = self._get_vm_status_counts_detailed(app_key=app_key)
+        return booting, running
 
     def _handle_completed_job(self, workflow_job, delivery_id=None, repo_name=None):
         """Delete the ephemeral GCE VM for a completed workflow job."""

@@ -337,7 +337,8 @@ def _run_pool_preflight(gcloud_client, project_id, zones, allowed_templates=None
                 "detail": f"No routable gcp-* templates found in {region}",
             }
         elif normalized_allowed:
-            missing = [t for t in normalized_allowed if t not in tpl_names]
+            tpl_norm_set = {sanitize_label_value(n) for n in tpl_names}
+            missing = [t for t in normalized_allowed if sanitize_label_value(t) not in tpl_norm_set]
             if missing:
                 checks["templates"] = {
                     "ok": False,

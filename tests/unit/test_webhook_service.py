@@ -1557,3 +1557,354 @@ class TestPendingMergeDedupeAndFailures:
         spawned_sweep = service._sweep_single_app(gh, app_key="default", deadline=time.monotonic() + 25.0)
         assert len(spawned_sweep) == 1
         assert seen_wait_flags == [False]
+
+
+class TestReconcileLroAndSweepHardening:
+    @patch("app.services.webhook_service.GCloudClient")
+    @patch("app.services.webhook_service.GitHubClient")
+    def test_wait_running_tracks_inflight_without_deleting_jit_or_double_spawning(
+        self, mock_gh_class, mock_gc_class, tmp_path
+    ):
+        """wait_for_operation=True leaving status=RUNNING records inflight_ops and preserves JIT."""
+        from app.services.pool_service import PoolStore
+
+        store = PoolStore(local_path=str(tmp_path))
+        store.save_config(
+            {
+                "pools": [
+                    {
+                        "key": "p1",
+                        "project_id": "example-p1",
+                        "zones": ["us-central1-a"],
+                        "weight": 100,
+                        "enabled": True,
+                    },
+                    {
+                        "key": "p2",
+                        "project_id": "example-p2",
+                        "zones": ["us-central1-b"],
+                        "weight": 100,
+                        "enabled": True,
+                    },
+                ]
+            }
+        )
+        tpl = Mock(name="gcp-mid-20260101000000", self_link="https://tpl")
+        tpl.name = "gcp-mid-20260101000000"
+        mock_gc = mock_gc_class.return_value
+        mock_gc.find_template.return_value = tpl
+        mock_gc.new_instance_name.return_value = "gcp-runner-p1-aaaa111122223333"
+
+        def _fake_create(*args, **kwargs):
+            mock_gc.last_operation_name = "op-unfinished-wait"
+            mock_gc.last_operation_status = "RUNNING"
+            return "gcp-runner-p1-aaaa111122223333"
+
+        mock_gc.create_runner_instance.side_effect = _fake_create
+        mock_gh = mock_gh_class.return_value
+        mock_gh.generate_jit_config.return_value = ("jit-tok", 901)
+
+        service = WebhookService(pool_store=store)
+        created = service._handle_queued_job(
+            "gcp-mid",
+            "owner/repo",
+            None,
+            delivery_id="reconcile-retry",
+            wait_for_operation=True,
+            job_id=777,
+        )
+        assert created == "gcp-runner-p1-aaaa111122223333"
+        assert mock_gc.create_runner_instance.call_count == 1
+        mock_gh.delete_runner.assert_not_called()
+        pending_doc, _ = store.load_pending()
+        assert len(pending_doc["inflight_ops"]) == 1
+        assert pending_doc["inflight_ops"][0]["op_name"] == "op-unfinished-wait"
+
+    @patch("app.services.webhook_service.GCloudClient")
+    @patch("app.services.webhook_service.GitHubClient")
+    def test_sweep_counts_unresolved_inflight_ops_and_dedupes_visible_names(
+        self, mock_gh_class, mock_gc_class, tmp_path
+    ):
+        """Unresolved inflight_ops count as booting capacity without double-counting visible VMs."""
+        from collections import Counter
+        from app.services.pool_service import PoolStore
+        import time
+
+        store = PoolStore(local_path=str(tmp_path))
+        store.save_config(
+            {
+                "pools": [
+                    {
+                        "key": "p1",
+                        "project_id": "example-p1",
+                        "zones": ["us-central1-a"],
+                        "weight": 100,
+                        "enabled": True,
+                    }
+                ]
+            }
+        )
+        now = time.time()
+        store.save_pending(
+            {
+                "inflight_ops": [
+                    {
+                        "op_name": "op-invisible",
+                        "pool_key": "p1",
+                        "project_id": "example-p1",
+                        "zone": "us-central1-a",
+                        "instance_name": "gcp-runner-p1-1111111111111111",
+                        "template_name": "gcp-mid",
+                        "app_key": "default",
+                        "created_at": now,
+                    },
+                    {
+                        "op_name": "op-already-visible",
+                        "pool_key": "p1",
+                        "project_id": "example-p1",
+                        "zone": "us-central1-a",
+                        "instance_name": "gcp-runner-p1-2222222222222222",
+                        "template_name": "gcp-mid",
+                        "app_key": "default",
+                        "created_at": now,
+                    },
+                ],
+                "queued_retries": [],
+            }
+        )
+        gh = mock_gh_class.return_value
+        gh.list_runner_jobs_snapshot.return_value = {
+            "queued": [
+                {"template": "gcp-mid", "repo": "o/r", "org": None, "job_id": 1, "created_at": "2020-01-01T00:00:00Z"},
+                {"template": "gcp-mid", "repo": "o/r", "org": None, "job_id": 2, "created_at": "2020-01-01T00:00:00Z"},
+            ],
+            "in_progress_counts": Counter(),
+        }
+        # Only op-already-visible is in live instances; op-invisible is not visible yet.
+        # Combined booting capacity = 1 (live) + 1 (invisible inflight) = 2 -> deficit 0.
+        mock_gc_class.return_value.list_runner_status_snapshot.return_value = {
+            "booting": Counter({"gcp-mid": 1}),
+            "running": Counter(),
+            "names": {"gcp-runner-p1-2222222222222222"},
+        }
+
+        service = WebhookService(pool_store=store)
+        service._handle_queued_job = Mock(return_value="gcp-runner-dup")
+
+        created, clean = service._sweep_single_app_with_status(gh, app_key="default")
+        assert clean is True
+        assert created == []
+        service._handle_queued_job.assert_not_called()
+
+    @patch("app.services.webhook_service.GCloudClient")
+    @patch("app.services.webhook_service.GitHubClient")
+    def test_sweep_normalizes_dotted_runner_labels_and_keeps_raw_label_for_jit(
+        self, mock_gh_class, mock_gc_class, tmp_path
+    ):
+        """Dotted label gcp-ubuntu-24.04 matches gcp-ubuntu-24-04 in GCE counts and passes raw label to JIT."""
+        from collections import Counter
+        from app.services.pool_service import PoolStore
+
+        store = PoolStore(local_path=str(tmp_path))
+        store.save_config(
+            {
+                "pools": [
+                    {
+                        "key": "p1",
+                        "project_id": "example-p1",
+                        "zones": ["us-central1-a"],
+                        "weight": 100,
+                        "enabled": True,
+                        "allowed_templates": ["gcp-ubuntu-24-04"],
+                    }
+                ]
+            }
+        )
+        store.save_pending({"inflight_ops": [], "queued_retries": []})
+
+        gh = mock_gh_class.return_value
+        gh.list_runner_jobs_snapshot.return_value = {
+            "queued": [
+                {
+                    "template": "gcp-ubuntu-24.04",
+                    "repo": "owner/repo",
+                    "org": None,
+                    "job_id": 10,
+                    "created_at": "2020-01-01T00:00:00Z",
+                },
+                {
+                    "template": "gcp-ubuntu-24.04",
+                    "repo": "owner/repo",
+                    "org": None,
+                    "job_id": 11,
+                    "created_at": "2020-01-01T00:00:00Z",
+                },
+            ],
+            "in_progress_counts": Counter({"gcp-ubuntu-24.04": 1}),
+        }
+        # 1 booting + 1 running (matched by 1 in-progress) => 1 unmatched VM, 2 queued jobs => deficit 1.
+        mock_gc_class.return_value.list_runner_status_snapshot.return_value = {
+            "booting": Counter({"gcp-ubuntu-24-04": 1}),
+            "running": Counter({"gcp-ubuntu-24-04": 1}),
+            "names": {"gcp-runner-p1-boot", "gcp-runner-p1-run"},
+        }
+        tpl = Mock(name="gcp-ubuntu-24-04-20260101000001", self_link="https://tpl")
+        tpl.name = "gcp-ubuntu-24-04-20260101000001"
+        mock_gc_class.return_value.find_template.return_value = tpl
+        mock_gc_class.return_value.new_instance_name.return_value = "gcp-runner-p1-new111122223333"
+        mock_gc_class.return_value.create_runner_instance.return_value = "gcp-runner-p1-new111122223333"
+        mock_gc_class.return_value.last_operation_status = "DONE"
+        gh.generate_jit_config.return_value = ("jit-dotted", 55)
+
+        service = WebhookService(pool_store=store)
+        created, clean = service._sweep_single_app_with_status(gh, app_key="default")
+        assert clean is True
+        assert created == ["gcp-runner-p1-new111122223333"]
+        # Raw dotted GitHub label must be passed to generate_jit_config!
+        assert gh.generate_jit_config.call_args.args[1] == ["gcp-ubuntu-24.04"]
+
+    @patch("app.services.webhook_service.load_github_apps")
+    @patch("app.services.webhook_service.build_github_client")
+    @patch("app.services.webhook_service.GCloudClient")
+    @patch("app.services.webhook_service.GitHubClient")
+    def test_partial_zone_list_failure_fails_closed_and_advances_sweep_ts_per_app(
+        self, mock_gh_class, mock_gc_class, mock_build_gh, mock_load_apps, tmp_path
+    ):
+        """A GCE list error aborts deficit spawn for that app and only clean apps advance last_full_sweep_by_app."""
+        from collections import Counter
+        from app.services.app_registry import GitHubAppConfig
+        from app.services.pool_service import PoolStore
+        import time
+
+        store = PoolStore(local_path=str(tmp_path))
+        store.save_config(
+            {
+                "pools": [
+                    {
+                        "key": "p1",
+                        "project_id": "example-p1",
+                        "zones": ["us-central1-a", "us-central1-b"],
+                        "weight": 100,
+                        "enabled": True,
+                    }
+                ]
+            }
+        )
+        now = time.time()
+        store.save_pending({"inflight_ops": [], "queued_retries": [], "last_delivery_check_ts": now})
+
+        mock_load_apps.return_value = [
+            GitHubAppConfig(key="app_fail", app_id="1", installation_id="10", private_key="P", webhook_secret="S"),
+            GitHubAppConfig(key="app_ok", app_id="2", installation_id="20", private_key="P", webhook_secret="S"),
+        ]
+        gh_fail = Mock()
+        gh_fail.list_runner_jobs_snapshot.return_value = {
+            "queued": [
+                {"template": "gcp-mid", "repo": "o/r1", "org": None, "job_id": 1, "created_at": "2020-01-01T00:00:00Z"}
+            ],
+            "in_progress_counts": Counter(),
+        }
+        gh_ok = Mock()
+        gh_ok.list_runner_jobs_snapshot.return_value = {"queued": [], "in_progress_counts": Counter()}
+        mock_build_gh.side_effect = lambda cfg: gh_fail if cfg.key == "app_fail" else gh_ok
+
+        def _flaky_snapshot(project_id=None, zone=None, app_key=None):
+            if zone == "us-central1-b":
+                raise RuntimeError("zone b unavailable")
+            return {"booting": Counter(), "running": Counter(), "names": set()}
+
+        mock_gc_class.return_value.list_runner_status_snapshot.side_effect = _flaky_snapshot
+
+        service = WebhookService(pool_store=store)
+        service._handle_queued_job = Mock(return_value="should-not-spawn")
+        created = service.reconcile_queued_jobs()
+
+        assert created == []
+        service._handle_queued_job.assert_not_called()
+        pending_after, _ = store.load_pending()
+        assert "app_ok" in pending_after["last_full_sweep_by_app"]
+        assert "app_fail" not in pending_after["last_full_sweep_by_app"]
+        assert pending_after["last_full_sweep_ts"] == 0.0
+
+    @patch("app.services.webhook_service.GCloudClient")
+    @patch("app.services.webhook_service.GitHubClient")
+    def test_non_persistent_reconcile_throttles_repeat_sweeps_unless_forced(self, mock_gh_class, mock_gc_class):
+        """Non-persistent reconcile throttles back-to-back ticks unless force_sweep=True."""
+        from collections import Counter
+
+        gh = mock_gh_class.return_value
+        gh.list_runner_jobs_snapshot.return_value = {"queued": [], "in_progress_counts": Counter()}
+
+        service = WebhookService()
+        assert service.reconcile_queued_jobs() == []
+        assert gh.list_runner_jobs_snapshot.call_count == 1
+
+        # Second call within FULL_SWEEP_INTERVAL_SECONDS is throttled.
+        assert service.reconcile_queued_jobs() == []
+        assert gh.list_runner_jobs_snapshot.call_count == 1
+
+        # force_sweep=True bypasses the throttle.
+        assert service.reconcile_queued_jobs(force_sweep=True) == []
+        assert gh.list_runner_jobs_snapshot.call_count == 2
+
+    @patch("app.services.webhook_service.GCloudClient")
+    @patch("app.services.webhook_service.GitHubClient")
+    def test_project_quota_exceeded_skips_remaining_zones_in_same_project_loop(
+        self, mock_gh_class, mock_gc_class, tmp_path
+    ):
+        """QUOTA_EXCEEDED in project-a/zone-b skips project-a/zone-c immediately and moves to project-b."""
+        from app.clients.gcloud_client import GCEApiError
+        from app.services.pool_service import PoolStore
+
+        store = PoolStore(local_path=str(tmp_path))
+        store.save_config(
+            {
+                "pools": [
+                    {
+                        "key": "pa",
+                        "project_id": "example-proj-a",
+                        "zones": ["us-central1-b", "us-central1-c"],
+                        "weight": 1000,
+                        "enabled": True,
+                    },
+                    {
+                        "key": "pb",
+                        "project_id": "example-proj-b",
+                        "zones": ["us-central1-a"],
+                        "weight": 1,
+                        "enabled": True,
+                    },
+                ]
+            }
+        )
+        tpl = Mock(name="gcp-mid-20260101000000", self_link="https://tpl")
+        tpl.name = "gcp-mid-20260101000000"
+        mock_gc = mock_gc_class.return_value
+        mock_gc.find_template.return_value = tpl
+        mock_gc.new_instance_name.side_effect = ["gcp-runner-pa-1111222233334444", "gcp-runner-pb-5555666677778888"]
+        mock_gc.last_operation_status = "DONE"
+        mock_gh = mock_gh_class.return_value
+        mock_gh.generate_jit_config.side_effect = [("jit-1", 11), ("jit-2", 22)]
+
+        attempted_targets = []
+
+        def _create_side_effect(*args, **kwargs):
+            attempted_targets.append((kwargs["project_id"], kwargs["zone"]))
+            if kwargs["project_id"] == "example-proj-a":
+                raise GCEApiError(status_code=403, reason="QUOTA_EXCEEDED", message="Quota CPUS exceeded")
+            return "gcp-runner-pb-5555666677778888"
+
+        mock_gc.create_runner_instance.side_effect = _create_side_effect
+
+        # Force deterministic order: pa/zone-b, pa/zone-c, pb/zone-a
+        pools = store.get_pools(include_archived=False)
+        pa, pb = pools[0], pools[1]
+        ordered = [(pa, "us-central1-b"), (pa, "us-central1-c"), (pb, "us-central1-a")]
+
+        service = WebhookService(pool_store=store)
+        with patch("app.services.webhook_service.select_targets", return_value=ordered):
+            result = service._handle_queued_job("gcp-mid", "owner/repo", None, delivery_id="d-quota", job_id=909)
+
+        assert result == "gcp-runner-pb-5555666677778888"
+        assert attempted_targets == [("example-proj-a", "us-central1-b"), ("example-proj-b", "us-central1-a")]
+        assert mock_gh.generate_jit_config.call_count == 2
