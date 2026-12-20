@@ -18,4 +18,8 @@ resource "google_cloud_scheduler_job" "reconcile" {
       audience              = local.reconcile_oidc_audience
     }
   }
+  depends_on = [
+    module.project,
+    module.service-account-cloud-scheduler-reconcile
+  ]
 }

@@ -23,7 +23,7 @@ GCS_TIMEOUT = 15
 CONFIG_CACHE_TTL = 10.0
 DEFAULT_COOLDOWN_SECONDS = 90.0
 RECONCILE_LEASE_OBJECT = "reconcile_lease.json"
-RECONCILE_LEASE_TTL_SECONDS = 150.0
+RECONCILE_LEASE_TTL_SECONDS = 210.0
 
 _POOL_KEY_RE = re.compile(r"^[a-z0-9]{1,12}$")
 _PROJECT_ID_RE = re.compile(r"^[a-z][a-z0-9-]{4,28}[a-z0-9]$")
@@ -353,14 +353,18 @@ class PoolStore:
     def _local_write_json(self, path, payload, expected_generation=None):
         parent = os.path.dirname(path) or "."
         os.makedirs(parent, exist_ok=True)
+        prev_mtime_ns = os.stat(path).st_mtime_ns if os.path.exists(path) else 0
         if expected_generation is not None:
-            current_gen = str(os.stat(path).st_mtime_ns) if os.path.exists(path) else "0"
+            current_gen = str(prev_mtime_ns) if prev_mtime_ns else "0"
             if current_gen != str(expected_generation):
                 raise PoolStoreConflictError(f"Concurrent modification detected on {path}")
         fd, tmp_path = tempfile.mkstemp(prefix=".tmp-", dir=parent)
         try:
             with os.fdopen(fd, "w", encoding="utf-8") as f:
                 json.dump(payload, f, indent=2, sort_keys=True)
+            if prev_mtime_ns and os.stat(tmp_path).st_mtime_ns <= prev_mtime_ns:
+                bumped = prev_mtime_ns + 1
+                os.utime(tmp_path, ns=(bumped, bumped))
             os.replace(tmp_path, path)
         except Exception:
             if os.path.exists(tmp_path):
@@ -557,9 +561,9 @@ class PoolStore:
         except PoolStoreConflictError:
             return False, None
 
-    def release_reconcile_lease(self, owner_id, expected_generation=None):
+    def release_reconcile_lease(self, owner_id, expected_generation):
         """Release a previously acquired reconcile lease if this owner still holds expected_generation."""
-        if not self.is_persistent:
+        if not self.is_persistent or expected_generation is None:
             return
         payload = {"owner": owner_id, "acquired_at": 0.0, "expires_at": 0.0}
         try:

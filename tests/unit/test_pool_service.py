@@ -256,6 +256,7 @@ class TestPoolStore:
         # After TTL expires (e.g. inst-a crashed without releasing), inst-b takes over cleanly.
         ok_b2, gen_b2 = store.try_acquire_reconcile_lease("inst-b", ttl_seconds=150.0, now=t0 + 151.0)
         assert ok_b2 is True and gen_b2 is not None
+        assert gen_b2 != gen_a
 
         # Stale release from inst-a with old generation does not clobber inst-b's lease.
         store.release_reconcile_lease("inst-a", expected_generation=gen_a)

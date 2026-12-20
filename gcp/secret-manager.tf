@@ -21,15 +21,13 @@ locals {
       destroy_ttl = "172800s" # 2 days
     }
   }
-  external_accessor_secrets = {
-    for k, v in {
-      admin_password  = var.admin_password_secret
-      setup_password  = var.setup_password_secret
-      secret_key      = var.secret_key_secret
-      reconcile_token = var.reconcile_token_secret
-      github_apps     = var.github_apps_secret
-    } : k => v if v != ""
-  }
+  external_accessor_secrets = toset(compact([
+    var.admin_password_secret,
+    var.setup_password_secret,
+    var.secret_key_secret,
+    var.reconcile_token_secret,
+    var.github_apps_secret,
+  ]))
 }
 
 # Secret Manager for storing GitHub App credentials
@@ -67,6 +65,9 @@ resource "google_secret_manager_secret_iam_member" "external_secret_accessor" {
   secret_id = each.value
   role      = "roles/secretmanager.secretAccessor"
   member    = module.service-account-cloud-run-github-runners-manager.iam_email
+  depends_on = [
+    time_sleep.wait_for_service_account_cloud_run
+  ]
 }
 
 resource "google_secret_manager_secret_iam_member" "github_apps_secret_version_adder" {
@@ -75,4 +76,7 @@ resource "google_secret_manager_secret_iam_member" "github_apps_secret_version_a
   secret_id = var.github_apps_secret
   role      = "roles/secretmanager.secretVersionAdder"
   member    = module.service-account-cloud-run-github-runners-manager.iam_email
+  depends_on = [
+    time_sleep.wait_for_service_account_cloud_run
+  ]
 }

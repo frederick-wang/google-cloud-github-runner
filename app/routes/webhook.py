@@ -7,6 +7,7 @@ import secrets
 from flask import Blueprint, request, jsonify
 from google.auth.transport import requests as google_auth_requests
 from google.oauth2 import id_token
+import requests
 
 from app.services import WebhookService
 from app.services.app_registry import (
@@ -104,11 +105,12 @@ def _verify_reconcile_request():
             bearer_token = auth_header[7:].strip()
             if bearer_token:
                 try:
-                    claims = id_token.verify_oauth2_token(
-                        bearer_token,
-                        google_auth_requests.Request(),
-                        audience=expected_audience,
-                    )
+                    with requests.Session() as oidc_session:
+                        claims = id_token.verify_oauth2_token(
+                            bearer_token,
+                            google_auth_requests.Request(session=oidc_session),
+                            audience=expected_audience,
+                        )
                     issuer = claims.get("iss")
                     email = claims.get("email")
                     email_verified = claims.get("email_verified")
@@ -116,7 +118,7 @@ def _verify_reconcile_request():
                         issuer in _VALID_OIDC_ISSUERS
                         and email_verified is True
                         and isinstance(email, str)
-                        and secrets.compare_digest(email, expected_email)
+                        and secrets.compare_digest(email.encode("utf-8"), expected_email.encode("utf-8"))
                     ):
                         return True
                     logger.warning(
@@ -130,7 +132,7 @@ def _verify_reconcile_request():
 
     if expected_token:
         provided = request.headers.get("X-Reconcile-Token", "")
-        if provided and secrets.compare_digest(provided, expected_token):
+        if provided and secrets.compare_digest(provided.encode("utf-8"), expected_token.encode("utf-8")):
             return True
 
     return False

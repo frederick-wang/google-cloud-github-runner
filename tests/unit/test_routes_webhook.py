@@ -471,7 +471,8 @@ class TestReconcileOidcAuth:
         assert client.post('/reconcile', headers={'Authorization': 'Bearer some-jwt'}).status_code == 403
         mock_verify_oidc.assert_not_called()
 
-        # Explicit X-Reconcile-Token fallback succeeds when configured.
+        # Explicit X-Reconcile-Token fallback succeeds when configured; non-ASCII returns 403 cleanly.
         r_tok = client.post('/reconcile', headers={'X-Reconcile-Token': 'fallback-secret-token'})
         assert r_tok.status_code == 200
         assert client.post('/reconcile', headers={'X-Reconcile-Token': 'wrong-token'}).status_code == 403
+        assert client.post('/reconcile', headers={'X-Reconcile-Token': 'caf\xe9'}).status_code == 403

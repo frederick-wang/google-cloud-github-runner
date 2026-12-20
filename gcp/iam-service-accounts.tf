@@ -86,4 +86,7 @@ module "service-account-cloud-scheduler-reconcile" {
       "serviceAccount:service-${data.google_project.current.number}@gcp-sa-cloudscheduler.iam.gserviceaccount.com"
     ]
   }
+  depends_on = [
+    module.project
+  ]
 }
