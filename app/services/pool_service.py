@@ -428,8 +428,8 @@ class PoolStore:
         doc, _ = self.load_config()
         return bool(doc.get("analytics_firestore_enabled", False))
 
-    def remove_or_archive_pool(self, key, active_vm_count):
-        """Archive a pool if active VMs exist; remove it only when active_vm_count == 0."""
+    def remove_or_archive_pool(self, key, active_vm_count, has_pending=False):
+        """Archive an active pool first; hard-remove only an already-archived drained pool."""
         doc, gen = self.load_config(bypass_cache=True)
         pools = doc.get("pools") or []
         found = False
@@ -440,7 +440,7 @@ class PoolStore:
                 new_pools.append(item)
                 continue
             found = True
-            if active_vm_count > 0:
+            if not item.get("archived") or active_vm_count > 0 or has_pending:
                 item["enabled"] = False
                 item["archived"] = True
                 new_pools.append(item)

@@ -4,7 +4,7 @@ import base64
 from unittest.mock import patch
 
 
-def make_basic_auth_headers(username='cloud', password='test-project'):
+def make_basic_auth_headers(username='cloud', password='test-setup-password'):
     """Create HTTP Basic Auth headers."""
     credentials = base64.b64encode(f'{username}:{password}'.encode()).decode()
     return {'Authorization': f'Basic {credentials}'}
@@ -16,6 +16,7 @@ class TestIntegrationWorkflow:
     def test_health_check(self, client, monkeypatch):
         """Test that the app is running."""
         monkeypatch.setenv('GOOGLE_CLOUD_PROJECT', 'test-project')
+        monkeypatch.setenv('SETUP_PASSWORD', 'test-setup-password')
         # Setup route should be accessible
         response = client.get('/setup/', headers=make_basic_auth_headers())
         assert response.status_code == 200
@@ -27,6 +28,7 @@ class TestIntegrationWorkflow:
     def test_full_setup_flow(self, mock_store_secret, mock_store_key, mock_store_app_id, mock_requests, client, monkeypatch):
         """Test complete setup flow from manifest to callback."""
         monkeypatch.setenv('GOOGLE_CLOUD_PROJECT', 'test-project')
+        monkeypatch.setenv('SETUP_PASSWORD', 'test-setup-password')
         from unittest.mock import MagicMock
 
         # Mock GitHub API response

@@ -213,3 +213,28 @@ class TestPoolStore:
         with patch.object(GCloudClient, "_get_session", return_value=session):
             with pytest.raises(PoolStoreConflictError):
                 store.load_pending()
+
+    def test_remove_pool_requires_archive_first_and_draining_pending(self, tmp_path):
+        """Active pools archive on first removal even with 0 VMs; hard-delete needs archived+drained."""
+        store = PoolStore(bucket="", local_path=str(tmp_path))
+        store.save_config(
+            {
+                "analytics_firestore_enabled": False,
+                "pools": [
+                    {"key": "p1", "project_id": "example-proj-1", "zones": ["asia-east2-a"], "weight": 100, "enabled": True}
+                ],
+            }
+        )
+
+        # First remove on an active pool with 0 VMs archives it rather than hard-deleting immediately.
+        assert store.remove_or_archive_pool("p1", active_vm_count=0, has_pending=False) == "archived"
+        p1 = store.get_pool("p1", bypass_cache=True)
+        assert p1 is not None and p1.archived is True and p1.enabled is False
+
+        # While pending ops still reference the archived pool, second remove keeps it archived.
+        assert store.remove_or_archive_pool("p1", active_vm_count=0, has_pending=True) == "archived"
+        assert store.get_pool("p1", bypass_cache=True) is not None
+
+        # Once already archived with 0 VMs and no pending ops, removal hard-deletes it.
+        assert store.remove_or_archive_pool("p1", active_vm_count=0, has_pending=False) == "removed"
+        assert store.get_pool("p1", bypass_cache=True) is None

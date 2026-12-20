@@ -341,3 +341,77 @@ class TestAppRegistry:
 
         cfg, _ = store.load_config(bypass_cache=True)
         assert isinstance(cfg, dict)
+
+    def test_apps_meta_publish_failure_raises_invalidates_cache_and_releases_prev_version(
+        self, monkeypatch, tmp_path
+    ):
+        from app.services import app_registry
+
+        invalidate_apps_cache()
+        monkeypatch.setenv("GOOGLE_CLOUD_PROJECT", "example-ctrl")
+        monkeypatch.setenv("GITHUB_APPS_SECRET", "github-apps-json")
+        monkeypatch.setenv("POOL_CONFIG_PATH", str(tmp_path))
+        monkeypatch.delenv("POOL_CONFIG_BUCKET", raising=False)
+
+        initial = [
+            {
+                "key": "personal",
+                "app_id": "1001",
+                "installation_id": "5001",
+                "private_key": "PEM_1",
+                "webhook_secret": "HOOK_1",
+                "runner_group": "",
+            }
+        ]
+        encoded_initial = base64.b64encode(json.dumps(initial).encode("utf-8")).decode("ascii")
+        (tmp_path / "apps_meta.json").write_text(
+            json.dumps({"secret_version": "4", "lock_until": 0}),
+            encoding="utf-8",
+        )
+
+        def _resp(code, data):
+            r = MagicMock()
+            r.status_code = code
+            r.json.return_value = data
+            r.text = str(data)
+            return r
+
+        session = MagicMock()
+        session.request.side_effect = [
+            _resp(200, {"payload": {"data": encoded_initial}}),
+            _resp(200, {"name": "projects/example-ctrl/secrets/github-apps-json/versions/5"}),
+        ]
+
+        real_write = app_registry._write_apps_meta
+        write_calls = []
+
+        def _flaky_write(store, payload, expected_generation=None):
+            write_calls.append(dict(payload))
+            # Call 1 acquires lock; call 2 tries to publish version 5 -> fail; call 3 releases lock with prev_version.
+            if len(write_calls) == 2:
+                raise RuntimeError("GCS metadata unavailable")
+            return real_write(store, payload, expected_generation=expected_generation)
+
+        with patch.object(GCloudClient, "_get_session", return_value=session), patch.object(
+            app_registry, "_write_apps_meta", side_effect=_flaky_write
+        ):
+            with pytest.raises(RuntimeError, match="apps_meta.json"):
+                upsert_github_app_in_secret(
+                    {
+                        "key": "org2",
+                        "app_id": "2002",
+                        "installation_id": "6002",
+                        "private_key": "PEM_2",
+                        "webhook_secret": "HOOK_2",
+                    }
+                )
+
+        assert len(write_calls) == 3
+        assert write_calls[1]["secret_version"] == "5"
+        assert write_calls[2]["secret_version"] == "4"
+        assert write_calls[2]["lock_until"] == 0
+        assert app_registry._apps_cache["apps"] is None
+        meta = json.loads((tmp_path / "apps_meta.json").read_text(encoding="utf-8"))
+        assert meta["secret_version"] == "4"
+        assert meta["lock_until"] == 0
+        invalidate_apps_cache()
