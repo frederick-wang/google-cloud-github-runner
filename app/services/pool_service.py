@@ -12,7 +12,7 @@ import threading
 import time
 from urllib.parse import quote
 
-from app.clients.gcloud_client import GCloudClient, region_from_zone
+from app.clients.gcloud_client import GCloudClient, region_from_zone, sanitize_label_value
 from app.utils.deadline import capped_timeout
 
 logger = logging.getLogger(__name__)
@@ -72,11 +72,12 @@ class PoolConfig:
             raise ValueError("allowed_templates must be a list of strings")
 
     def allows_template(self, template_name):
-        return (
-            not self.allowed_templates
-            or "*" in self.allowed_templates
-            or template_name in self.allowed_templates
-        )
+        if not self.allowed_templates or "*" in self.allowed_templates:
+            return True
+        if template_name in self.allowed_templates:
+            return True
+        norm = sanitize_label_value(template_name)
+        return any(sanitize_label_value(t) == norm for t in self.allowed_templates)
 
     def to_dict(self):
         return {
@@ -125,6 +126,7 @@ def _default_pending_doc():
         "queued_retries": [],
         "last_delivery_check_ts": 0.0,
         "last_full_sweep_ts": 0.0,
+        "last_full_sweep_by_app": {},
     }
 
 

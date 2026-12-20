@@ -990,3 +990,22 @@ class TestAdminPoolAndInstanceOperations:
         r3 = client.post("/admin/pools/p1/remove", data={"csrf_token": csrf})
         assert r3.status_code == 302
         assert store.get_pool("p1", bypass_cache=True) is None
+
+    def test_preflight_matches_dotted_allowed_template_against_sanitized_gce_template(self):
+        from app.routes.admin import _run_pool_preflight
+
+        gc = Mock()
+        gc.get_project_quotas.return_value = {"cpus_all_regions": (2, 24), "ssd_total_gb": (20, 500)}
+        gc.list_templates.return_value = [
+            {"name": "gcp-ubuntu-24-04-20260101000001"},
+        ]
+        gc.list_runner_instances.return_value = []
+
+        res = _run_pool_preflight(
+            gc,
+            project_id="example-proj-1",
+            zones=["asia-east2-a"],
+            allowed_templates=["gcp-ubuntu-24.04"],
+        )
+        assert res["ok"] is True
+        assert res["checks"]["templates"]["ok"] is True
