@@ -9,8 +9,9 @@ GitHub Apps (1..N private Apps)
   └── POST /webhook/<app_key> (per-App HMAC + installation.id check)
         └── Control-Plane Cloud Run (minScale=0, cpu_idle=true, startup_cpu_boost=true)
               ├── PoolStore (isolated gh-config GCS bucket)
-              │     ├── pools.json   (weights, zones, enabled/archived, analytics flag)
-              │     └── pending.json (inflight GCE ops + queued retries, no JIT plaintext)
+              │     ├── pools.json           (weights, zones, enabled/archived, analytics flag)
+              │     ├── pending.json         (inflight GCE ops, queued retries, per-app watermarks)
+              │     └── reconcile_lease.json (cross-instance CAS lease for maxScale > 1)
               ├── Direct GCE REST v1 (AuthorizedSession, keyless cross-project IAM)
               │     ├── Worker Pool A (Project A, zones a/b/c, local VM SA)
               │     └── Worker Pool B (Project B, zones a/b/c, local VM SA)
@@ -85,6 +86,38 @@ gcloud projects add-iam-policy-binding <control-plane-project> \
   --member=serviceAccount:github-runners-manager@<control-plane-project>.iam.gserviceaccount.com \
   --role=roles/datastore.user
 ```
+
+### Cloud Scheduler OIDC Reconcile & Secret Manager Wiring
+
+Terraform (`gcp/cloud-scheduler.tf`, `gcp/iam-service-accounts.tf`, `gcp/cloud-run.tf`, `gcp/secret-manager.tf`) codifies:
+
+- A dedicated least-privilege Cloud Scheduler OIDC service account (`github-runner-scheduler@<project>.iam.gserviceaccount.com`) with `roles/iam.serviceAccountTokenCreator` granted to the project's Cloud Scheduler service agent (`service-<project-number>@gcp-sa-cloudscheduler.iam.gserviceaccount.com`).
+- A regional `google_cloud_scheduler_job` (`github-runner-reconcile-<region-short>`) firing `POST /reconcile` every minute (`attempt_deadline = 180s`) with an OIDC ID token whose `audience` matches `RECONCILE_OIDC_AUDIENCE`.
+- Secret Manager mounts (`admin_password_secret`, `setup_password_secret`, `secret_key_secret`, optional `reconcile_token_secret`) and `github_apps_secret` using least-privilege `roles/secretmanager.secretAccessor` / `roles/secretmanager.secretVersionAdder` bindings, without seeding placeholder `"initial secret"` versions for pre-populated secrets.
+
+### Terraform Import & Alignment Checklist for Existing Deployments
+
+Before running `terraform apply` against a live deployment whose Secret Manager mounts, Cloud Scheduler job, or scheduler service account were configured out-of-band (such as `github-runners-manager-ae2`), align state and `terraform.tfvars` first so Terraform does not overwrite live configuration:
+
+1. Populate `terraform.tfvars` with the live Secret Manager secret IDs and URLs:
+   ```hcl
+   admin_password_secret   = "runner-admin-password"
+   setup_password_secret   = "runner-admin-password"
+   secret_key_secret       = "runner-secret-key"
+   github_apps_secret      = "github-apps-json"
+   public_base_url         = "https://<live-cloud-run-url>"
+   reconcile_oidc_audience = "https://<live-cloud-run-url>/reconcile"
+   # Optional during transition from static header token to OIDC:
+   # reconcile_token_secret = "runner-reconcile-token"
+   ```
+2. Import any pre-existing Cloud Scheduler job and OIDC service account created outside Terraform:
+   ```bash
+   terraform -chdir=gcp import 'module.service-account-cloud-scheduler-reconcile.google_service_account.service_account[0]' \
+     projects/<project-id>/serviceAccounts/github-runner-scheduler@<project-id>.iam.gserviceaccount.com
+   terraform -chdir=gcp import google_cloud_scheduler_job.reconcile \
+     projects/<project-id>/locations/<region>/jobs/github-runner-reconcile-<region-short>
+   ```
+3. Run `terraform -chdir=gcp plan` and verify there are no destructive replacements on `module.cloud_run_github_runners_manager`, Secret Manager secrets, or `google_cloud_scheduler_job.reconcile` before applying.
 
 ## Architecture Decision Records
 

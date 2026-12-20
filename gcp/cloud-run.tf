@@ -1,3 +1,7 @@
+locals {
+  reconcile_oidc_audience = var.reconcile_oidc_audience != "" ? var.reconcile_oidc_audience : "https://github-runners-manager-${local.region_shortnames[var.region]}.${var.project_id}.cloudrun.internal/reconcile"
+}
+
 # Get the container image from Artifact Registry
 # https://registry.terraform.io/providers/hashicorp/google/latest/docs/data-sources/artifact_registry_docker_image
 data "google_artifact_registry_docker_image" "container-image-github-runners-manager" {
@@ -29,39 +33,66 @@ module "cloud_run_github_runners_manager" {
         cpu_idle          = true
         startup_cpu_boost = true
       }
-      env = {
-        GOOGLE_CLOUD_PROJECT = var.project_id
-        GOOGLE_CLOUD_ZONE    = "${var.region}-${var.zone}"
-        GITHUB_RUNNER_GROUP  = var.github_runner_group
-        SETUP_PASSWORD       = var.setup_password
-        RECONCILE_TOKEN      = var.reconcile_token
-        POOL_CONFIG_BUCKET   = module.gcs-github-runners-config.name
-        ADMIN_PASSWORD       = var.admin_password
-        SECRET_KEY           = var.secret_key
-        GITHUB_APPS_JSON     = var.github_apps_json
-      }
-      env_from_key = {
-        GITHUB_APP_ID = {
-          # Secret may only be {secret} or
-          # projects/{project}/secrets/{secret},
-          # and secret may only have alphanumeric characters, hyphens, and underscores.
-          # Secret must be a global secret not a regional secret!
-          secret  = module.secret-manager.ids["github-app-id"]
-          version = "latest"
-        }
-        GITHUB_INSTALLATION_ID = {
-          secret  = module.secret-manager.ids["github-installation-id"]
-          version = "latest"
-        }
-        GITHUB_PRIVATE_KEY = {
-          secret  = module.secret-manager.ids["github-private-key"]
-          version = "latest"
-        }
-        GITHUB_WEBHOOK_SECRET = {
-          secret  = module.secret-manager.ids["github-webhook-secret"]
-          version = "latest"
-        }
-      }
+      env = merge(
+        {
+          GOOGLE_CLOUD_PROJECT    = var.project_id
+          GOOGLE_CLOUD_ZONE       = "${var.region}-${var.zone}"
+          GITHUB_RUNNER_GROUP     = var.github_runner_group
+          POOL_CONFIG_BUCKET      = module.gcs-github-runners-config.name
+          RECONCILE_OIDC_EMAIL    = module.service-account-cloud-scheduler-reconcile.email
+          RECONCILE_OIDC_AUDIENCE = local.reconcile_oidc_audience
+        },
+        var.github_apps_secret != "" ? { GITHUB_APPS_SECRET = var.github_apps_secret } : {},
+        var.public_base_url != "" ? { PUBLIC_BASE_URL = var.public_base_url } : {},
+      )
+      env_from_key = merge(
+        {
+          GITHUB_APP_ID = {
+            # Secret may only be {secret} or
+            # projects/{project}/secrets/{secret},
+            # and secret may only have alphanumeric characters, hyphens, and underscores.
+            # Secret must be a global secret not a regional secret!
+            secret  = module.secret-manager.ids["github-app-id"]
+            version = "latest"
+          }
+          GITHUB_INSTALLATION_ID = {
+            secret  = module.secret-manager.ids["github-installation-id"]
+            version = "latest"
+          }
+          GITHUB_PRIVATE_KEY = {
+            secret  = module.secret-manager.ids["github-private-key"]
+            version = "latest"
+          }
+          GITHUB_WEBHOOK_SECRET = {
+            secret  = module.secret-manager.ids["github-webhook-secret"]
+            version = "latest"
+          }
+        },
+        var.admin_password_secret != "" ? {
+          ADMIN_PASSWORD = {
+            secret  = var.admin_password_secret
+            version = "latest"
+          }
+        } : {},
+        var.setup_password_secret != "" ? {
+          SETUP_PASSWORD = {
+            secret  = var.setup_password_secret
+            version = "latest"
+          }
+        } : {},
+        var.secret_key_secret != "" ? {
+          SECRET_KEY = {
+            secret  = var.secret_key_secret
+            version = "latest"
+          }
+        } : {},
+        var.reconcile_token_secret != "" ? {
+          RECONCILE_TOKEN = {
+            secret  = var.reconcile_token_secret
+            version = "latest"
+          }
+        } : {},
+      )
     }
   }
   service_config = {
@@ -73,7 +104,7 @@ module "cloud_run_github_runners_manager" {
     # The first generation with faster cold starts is still too slow for our webhook.
     gen2_execution_environment = true
     scaling = {
-      min_instance_count = var.github_runners_manager_min_instance_count # Min. 1, we do not scale to zero.
+      min_instance_count = var.github_runners_manager_min_instance_count # Default 0 (scales to zero).
       max_instance_count = var.github_runners_manager_max_instance_count
     }
   }
@@ -84,6 +115,7 @@ module "cloud_run_github_runners_manager" {
   deletion_protection = false
   depends_on = [
     google_secret_manager_secret_version.secret-version-default,
+    google_secret_manager_secret_iam_member.external_secret_accessor,
     time_sleep.wait_for_service_account_cloud_run
   ]
 }

@@ -650,6 +650,9 @@ class WebhookService:
             if max_duration_seconds is not None
             else None
         )
+        lease_owner = uuid.uuid4().hex
+        lease_acquired = False
+        lease_gen = None
         try:
             if not self.pool_store.is_persistent:
                 now_mono = time.monotonic()
@@ -665,6 +668,11 @@ class WebhookService:
                 if clean:
                     _last_nonpersistent_sweep_mono = time.monotonic()
                 return created
+
+            lease_acquired, lease_gen = self.pool_store.try_acquire_reconcile_lease(lease_owner)
+            if not lease_acquired:
+                logger.info("Reconcile lease currently held by another instance; skipping this tick")
+                return []
 
             created = []
             now = time.time()
@@ -821,9 +829,16 @@ class WebhookService:
 
             return created
         finally:
+            if lease_acquired:
+                self.pool_store.release_reconcile_lease(lease_owner, expected_generation=lease_gen)
             _reconcile_lock.release()
             try:
-                if deadline is None and self.pool_store.is_persistent and self.pool_store.is_analytics_enabled():
+                if (
+                    lease_acquired
+                    and deadline is None
+                    and self.pool_store.is_persistent
+                    and self.pool_store.is_analytics_enabled()
+                ):
                     AnalyticsService().maybe_prune()
             except Exception as e:
                 logger.warning("Analytics prune failed: %s", e)

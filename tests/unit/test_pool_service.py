@@ -238,3 +238,57 @@ class TestPoolStore:
         # Once already archived with 0 VMs and no pending ops, removal hard-deletes it.
         assert store.remove_or_archive_pool("p1", active_vm_count=0, has_pending=False) == "removed"
         assert store.get_pool("p1", bypass_cache=True) is None
+
+    def test_reconcile_lease_excludes_concurrent_instance_recovers_after_ttl_and_spares_pending(self, tmp_path):
+        """reconcile_lease.json enforces cross-instance mutual exclusion, TTL recovery, and never touches pending.json."""
+        store = PoolStore(bucket="", local_path=str(tmp_path))
+        pending_gen_before = store.save_pending({"inflight_ops": [{"op_name": "op-keep"}], "queued_retries": []})
+
+        t0 = 1_800_000_000.0
+        ok_a, gen_a = store.try_acquire_reconcile_lease("inst-a", ttl_seconds=150.0, now=t0)
+        assert ok_a is True and gen_a is not None
+        assert (tmp_path / "reconcile_lease.json").is_file()
+
+        # Second instance is rejected while TTL is active.
+        ok_b, gen_b = store.try_acquire_reconcile_lease("inst-b", ttl_seconds=150.0, now=t0 + 60.0)
+        assert ok_b is False and gen_b is None
+
+        # After TTL expires (e.g. inst-a crashed without releasing), inst-b takes over cleanly.
+        ok_b2, gen_b2 = store.try_acquire_reconcile_lease("inst-b", ttl_seconds=150.0, now=t0 + 151.0)
+        assert ok_b2 is True and gen_b2 is not None
+        assert gen_b2 != gen_a
+
+        # Stale release from inst-a with old generation does not clobber inst-b's lease.
+        store.release_reconcile_lease("inst-a", expected_generation=gen_a)
+        ok_c, _ = store.try_acquire_reconcile_lease("inst-c", ttl_seconds=150.0, now=t0 + 160.0)
+        assert ok_c is False
+
+        # Proper release by inst-b allows inst-c immediately.
+        store.release_reconcile_lease("inst-b", expected_generation=gen_b2)
+        ok_c2, _ = store.try_acquire_reconcile_lease("inst-c", ttl_seconds=150.0, now=t0 + 161.0)
+        assert ok_c2 is True
+
+        # pending.json was never modified by any lease acquisition/release.
+        pending_after, pending_gen_after = store.load_pending()
+        assert pending_gen_after == pending_gen_before
+        assert pending_after["inflight_ops"] == [{"op_name": "op-keep"}]
+
+    def test_gcs_reconcile_lease_412_race_returns_false(self):
+        """Concurrent GCS ifGenerationMatch 412 race returns (False, None) cleanly."""
+        store = PoolStore(bucket="cfg-bucket", local_path="")
+        session = MagicMock()
+
+        def _resp(code, data):
+            r = MagicMock()
+            r.status_code = code
+            r.json.return_value = data
+            r.text = str(data)
+            return r
+
+        session.request.side_effect = [
+            _resp(404, {}),
+            _resp(412, {"error": {"message": "Precondition Failed"}}),
+        ]
+        with patch.object(GCloudClient, "_get_session", return_value=session):
+            ok, gen = store.try_acquire_reconcile_lease("inst-loser", ttl_seconds=150.0, now=1_800_000_000.0)
+        assert ok is False and gen is None

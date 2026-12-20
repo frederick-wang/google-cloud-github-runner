@@ -1,11 +1,16 @@
 """
 Service for managing application configuration and secrets.
 """
-import os
+import base64
 import logging
-from google.cloud import secretmanager
+import os
+
+from app.clients.gcloud_client import GCloudClient
 
 logger = logging.getLogger(__name__)
+
+SECRET_MANAGER_API_BASE = "https://secretmanager.googleapis.com/v1"
+SECRET_MANAGER_TIMEOUT = 15
 
 
 class ConfigService:
@@ -18,18 +23,30 @@ class ConfigService:
         self.service_name = os.environ.get('K_SERVICE', None)
 
         self.is_cloud_run = self.service_name is not None
+        self.secret_client = None
 
         if self.is_cloud_run:
             if not self.project_id:
                 logger.warning("GOOGLE_CLOUD_PROJECT not set. ConfigService will not work correctly.")
-            try:
-                self.secret_client = secretmanager.SecretManagerServiceClient()
-            except Exception as e:
-                logger.error(f"Failed to initialize GCP clients: {e}")
-                self.is_cloud_run = False
         else:
             logger.info("Running in local mode (K_SERVICE not set)")
-            self.secret_client = None
+
+    def _add_secret_version(self, secret_id, value):
+        """Add a new secret version via the Secret Manager REST v1 API."""
+        session = GCloudClient._get_session()
+        url = f"{SECRET_MANAGER_API_BASE}/projects/{self.project_id}/secrets/{secret_id}:addVersion"
+        encoded = base64.b64encode(str(value).encode("utf-8")).decode("ascii")
+        resp = session.request(
+            "POST",
+            url,
+            json={"payload": {"data": encoded}},
+            timeout=SECRET_MANAGER_TIMEOUT,
+        )
+        if resp.status_code >= 400:
+            raise RuntimeError(
+                f"Secret Manager addVersion failed for {secret_id} (HTTP {resp.status_code}): {resp.text[:200]}"
+            )
+        return resp.json()
 
     def store_github_app_id(self, app_id):
         """Store GITHUB_APP_ID in Secret Manager or local .env."""
@@ -86,13 +103,7 @@ class ConfigService:
     def _store_app_id_cloud(self, app_id):
         """Store GITHUB_APP_ID in GCP Secret Manager."""
         try:
-            parent = f"projects/{self.project_id}"
-            self.secret_client.add_secret_version(
-                request={
-                    "parent": f"{parent}/secrets/github-app-id",
-                    "payload": {"data": str(app_id).encode("UTF-8")}
-                }
-            )
+            self._add_secret_version("github-app-id", str(app_id))
             logger.info("Added new version to secret: github-app-id")
         except Exception as e:
             logger.error(f"Failed to write GITHUB_APP_ID secret: {e}")
@@ -101,13 +112,7 @@ class ConfigService:
     def _store_installation_id_cloud(self, installation_id):
         """Store GITHUB_INSTALLATION_ID in GCP Secret Manager."""
         try:
-            parent = f"projects/{self.project_id}"
-            self.secret_client.add_secret_version(
-                request={
-                    "parent": f"{parent}/secrets/github-installation-id",
-                    "payload": {"data": str(installation_id).encode("UTF-8")}
-                }
-            )
+            self._add_secret_version("github-installation-id", str(installation_id))
             logger.info("Added new version to secret: github-installation-id")
         except Exception as e:
             logger.error(f"Failed to write GITHUB_INSTALLATION_ID secret: {e}")
@@ -116,13 +121,7 @@ class ConfigService:
     def _store_private_key_cloud(self, private_key):
         """Store GITHUB_PRIVATE_KEY in GCP Secret Manager."""
         try:
-            parent = f"projects/{self.project_id}"
-            self.secret_client.add_secret_version(
-                request={
-                    "parent": f"{parent}/secrets/github-private-key",
-                    "payload": {"data": str(private_key).encode("UTF-8")}
-                }
-            )
+            self._add_secret_version("github-private-key", str(private_key))
             logger.info("Added new version to secret: github-private-key")
         except Exception as e:
             logger.error(f"Failed to write GITHUB_PRIVATE_KEY secret: {e}")
@@ -131,13 +130,7 @@ class ConfigService:
     def _store_webhook_secret_cloud(self, webhook_secret):
         """Store GITHUB_WEBHOOK_SECRET in GCP Secret Manager."""
         try:
-            parent = f"projects/{self.project_id}"
-            self.secret_client.add_secret_version(
-                request={
-                    "parent": f"{parent}/secrets/github-webhook-secret",
-                    "payload": {"data": str(webhook_secret).encode("UTF-8")}
-                }
-            )
+            self._add_secret_version("github-webhook-secret", str(webhook_secret))
             logger.info("Added new version to secret: github-webhook-secret")
         except Exception as e:
             logger.error(f"Failed to write GITHUB_WEBHOOK_SECRET secret: {e}")

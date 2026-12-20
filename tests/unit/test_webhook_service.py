@@ -2099,3 +2099,28 @@ class TestRedeliveryWatermarksAndBlindGap:
         assert pending_tick2["delivery_watermarks"]["app_a"] == t1 + 40.0
         assert pending_tick2["delivery_watermarks"]["app_b"] == t1 - 20.0
         assert pending_tick2["last_delivery_check_ts"] == t1 - 20.0
+
+    @patch("app.services.webhook_service.load_github_apps")
+    @patch("app.services.webhook_service.GCloudClient")
+    @patch("app.services.webhook_service.GitHubClient")
+    def test_reconcile_skips_when_cross_instance_lease_held(
+        self, mock_gh_class, mock_gc_class, mock_load_apps, tmp_path
+    ):
+        """reconcile_queued_jobs skips cleanly when another instance holds reconcile_lease.json."""
+        from app.services.pool_service import PoolStore
+        import time
+
+        store = PoolStore(local_path=str(tmp_path))
+        store.save_config(
+            {
+                "pools": [
+                    {"key": "p1", "project_id": "example-p1", "zones": ["us-central1-a"], "weight": 100, "enabled": True}
+                ]
+            }
+        )
+        ok, _ = store.try_acquire_reconcile_lease("peer-instance", ttl_seconds=150.0, now=time.time())
+        assert ok is True
+
+        service = WebhookService(pool_store=store)
+        assert service.reconcile_queued_jobs(force_sweep=True) == []
+        mock_load_apps.assert_not_called()

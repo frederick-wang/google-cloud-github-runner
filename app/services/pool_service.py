@@ -22,6 +22,8 @@ GCS_UPLOAD_BASE = "https://storage.googleapis.com/upload/storage/v1"
 GCS_TIMEOUT = 15
 CONFIG_CACHE_TTL = 10.0
 DEFAULT_COOLDOWN_SECONDS = 90.0
+RECONCILE_LEASE_OBJECT = "reconcile_lease.json"
+RECONCILE_LEASE_TTL_SECONDS = 210.0
 
 _POOL_KEY_RE = re.compile(r"^[a-z0-9]{1,12}$")
 _PROJECT_ID_RE = re.compile(r"^[a-z][a-z0-9-]{4,28}[a-z0-9]$")
@@ -263,6 +265,11 @@ class PoolStore:
             pending_file = os.path.join(self.local_path, "pending.json")
         return pools_file, pending_file
 
+    def _local_lease_file(self):
+        if self.local_path.endswith(".json"):
+            return os.path.join(os.path.dirname(self.local_path) or ".", RECONCILE_LEASE_OBJECT)
+        return os.path.join(self.local_path, RECONCILE_LEASE_OBJECT)
+
     def _default_config_doc(self):
         project_id = os.environ.get("GOOGLE_CLOUD_PROJECT") or ""
         zone = os.environ.get("GOOGLE_CLOUD_ZONE", "us-central1-a")
@@ -346,14 +353,18 @@ class PoolStore:
     def _local_write_json(self, path, payload, expected_generation=None):
         parent = os.path.dirname(path) or "."
         os.makedirs(parent, exist_ok=True)
+        prev_mtime_ns = os.stat(path).st_mtime_ns if os.path.exists(path) else 0
         if expected_generation is not None:
-            current_gen = str(os.stat(path).st_mtime_ns) if os.path.exists(path) else "0"
+            current_gen = str(prev_mtime_ns) if prev_mtime_ns else "0"
             if current_gen != str(expected_generation):
                 raise PoolStoreConflictError(f"Concurrent modification detected on {path}")
         fd, tmp_path = tempfile.mkstemp(prefix=".tmp-", dir=parent)
         try:
             with os.fdopen(fd, "w", encoding="utf-8") as f:
                 json.dump(payload, f, indent=2, sort_keys=True)
+            if prev_mtime_ns and os.stat(tmp_path).st_mtime_ns <= prev_mtime_ns:
+                bumped = prev_mtime_ns + 1
+                os.utime(tmp_path, ns=(bumped, bumped))
             os.replace(tmp_path, path)
         except Exception:
             if os.path.exists(tmp_path):
@@ -515,3 +526,52 @@ class PoolStore:
                     raise
                 time.sleep(random.uniform(0.03, 0.08) * (attempt + 1))
         return None
+
+    def try_acquire_reconcile_lease(self, owner_id, ttl_seconds=RECONCILE_LEASE_TTL_SECONDS, now=None):
+        """Acquire an exclusive cross-instance reconcile lease in reconcile_lease.json via CAS."""
+        if not self.is_persistent:
+            return True, "0"
+
+        now_ts = float(now if now is not None else time.time())
+        try:
+            if self.bucket:
+                doc, gen = self._gcs_read_json(RECONCILE_LEASE_OBJECT)
+            else:
+                doc, gen = self._local_read_json(self._local_lease_file())
+        except PoolStoreConflictError:
+            return False, None
+
+        if isinstance(doc, dict):
+            expires_at = float(doc.get("expires_at") or 0.0)
+            current_owner = doc.get("owner")
+            if expires_at > now_ts and current_owner and current_owner != owner_id:
+                return False, None
+
+        payload = {
+            "owner": owner_id,
+            "acquired_at": now_ts,
+            "expires_at": now_ts + float(ttl_seconds),
+        }
+        try:
+            if self.bucket:
+                new_gen = self._gcs_write_json(RECONCILE_LEASE_OBJECT, payload, expected_generation=gen)
+            else:
+                new_gen = self._local_write_json(self._local_lease_file(), payload, expected_generation=gen)
+            return True, new_gen
+        except PoolStoreConflictError:
+            return False, None
+
+    def release_reconcile_lease(self, owner_id, expected_generation):
+        """Release a previously acquired reconcile lease if this owner still holds expected_generation."""
+        if not self.is_persistent or expected_generation is None:
+            return
+        payload = {"owner": owner_id, "acquired_at": 0.0, "expires_at": 0.0}
+        try:
+            if self.bucket:
+                self._gcs_write_json(RECONCILE_LEASE_OBJECT, payload, expected_generation=expected_generation)
+            else:
+                self._local_write_json(self._local_lease_file(), payload, expected_generation=expected_generation)
+        except PoolStoreConflictError:
+            logger.info("Reconcile lease generation already changed before release (owner=%s)", owner_id)
+        except Exception as e:
+            logger.warning("Failed to release reconcile lease (owner=%s): %s", owner_id, e)

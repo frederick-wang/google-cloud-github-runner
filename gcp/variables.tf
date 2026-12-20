@@ -6,6 +6,7 @@ variable "apis" {
     "artifactregistry.googleapis.com",
     "cloudbuild.googleapis.com",
     "cloudresourcemanager.googleapis.com",
+    "cloudscheduler.googleapis.com",
     "compute.googleapis.com",
     "iam.googleapis.com",
     "logging.googleapis.com",
@@ -67,45 +68,53 @@ variable "github_runner_group" {
   nullable    = false
 }
 
-# Password for the /setup page (basic auth). Empty falls back to the project id (upstream default).
-variable "setup_password" {
-  description = "Basic auth password for the GitHub App setup page"
+variable "admin_password_secret" {
+  description = "Optional pre-populated Secret Manager secret ID mounted as ADMIN_PASSWORD (empty omits binding)"
   type        = string
   default     = ""
   nullable    = false
-  sensitive   = true
 }
 
-variable "reconcile_token" {
-  description = "Shared secret for the /reconcile endpoint (X-Reconcile-Token header, set by Cloud Scheduler)"
+variable "setup_password_secret" {
+  description = "Optional pre-populated Secret Manager secret ID mounted as SETUP_PASSWORD (empty disables /setup)"
   type        = string
   default     = ""
   nullable    = false
-  sensitive   = true
 }
 
-variable "admin_password" {
-  description = "Password for the /admin control panel (must differ from project_id)"
+variable "secret_key_secret" {
+  description = "Optional pre-populated Secret Manager secret ID mounted as Flask SECRET_KEY (empty generates per-boot key)"
   type        = string
   default     = ""
   nullable    = false
-  sensitive   = true
 }
 
-variable "secret_key" {
-  description = "Stable Flask session signing key for /admin sessions"
+variable "reconcile_token_secret" {
+  description = "Optional pre-populated Secret Manager secret ID mounted as transitional RECONCILE_TOKEN fallback"
   type        = string
   default     = ""
   nullable    = false
-  sensitive   = true
 }
 
-variable "github_apps_json" {
-  description = "Optional JSON array of multiple private GitHub App credential sets"
+variable "github_apps_secret" {
+  description = "Optional pre-populated Secret Manager secret ID passed via GITHUB_APPS_SECRET for multi-app hot-reload"
   type        = string
   default     = ""
   nullable    = false
-  sensitive   = true
+}
+
+variable "public_base_url" {
+  description = "Optional canonical public HTTPS base URL passed as PUBLIC_BASE_URL for /admin manifest onboarding"
+  type        = string
+  default     = ""
+  nullable    = false
+}
+
+variable "reconcile_oidc_audience" {
+  description = "Optional explicit OIDC audience URL for Cloud Scheduler /reconcile requests (empty uses deterministic default)"
+  type        = string
+  default     = ""
+  nullable    = false
 }
 
 variable "source_image_project_id" {
