@@ -76,7 +76,7 @@ Use [`gcp/worker/`](../gcp/worker/README.md) to provision VPC, Cloud NAT, local 
 
 ### Admin Panel (`/admin`)
 
-Configure `ADMIN_PASSWORD` (must not match `GOOGLE_CLOUD_PROJECT`) and a stable `SECRET_KEY`. The panel supports Chinese/English switching, custom hover/focus tooltips, smart 10-second live auto-refresh (paused while editing or when the tab is hidden), responsive mobile/desktop layouts, inline weight/zone/template editing, guided keyless pool onboarding with pre-flight IAM/template verification, active VM termination, manual reconcile, and the opt-in Firestore analytics toggle.
+Configure `ADMIN_PASSWORD` (must not match `GOOGLE_CLOUD_PROJECT`) and a stable `SECRET_KEY`. The panel supports Chinese/English switching, custom hover/focus tooltips, smart 10-second live auto-refresh (paused while editing or when the tab is hidden), responsive mobile/desktop layouts, inline weight/zone/template editing, guided keyless pool onboarding with pre-flight IAM/template verification, active VM termination, manual reconcile, and the opt-in Firestore analytics toggle. The admin session slides on activity: authenticated requests renew the signed cookie at most once every 15 minutes with a 24-hour idle lifetime, so a visible dashboard tab stays signed in while a hidden tab pauses polling and expires after 24 hours without requests.
 
 To enable optional Firestore analytics on the control-plane project (worker projects do not need Firestore because the control plane centralizes all event writes in one free-tier `(default)` database):
 

@@ -4,6 +4,7 @@ Flask application factory and root routes.
 import logging
 import os
 import secrets
+from datetime import timedelta
 from flask import Flask, render_template, send_from_directory
 
 
@@ -22,8 +23,10 @@ def create_app():
     app.config['SESSION_COOKIE_SECURE'] = os.environ.get('SESSION_COOKIE_SECURE', 'true').lower() != 'false'
     app.config['SESSION_COOKIE_HTTPONLY'] = True
     app.config['SESSION_COOKIE_SAMESITE'] = 'Lax'
+    # Renewal is throttled in the admin blueprint instead of re-issuing the
+    # whole signed session cookie on every 10-second dashboard poll.
     app.config['SESSION_REFRESH_EACH_REQUEST'] = False
-    app.config['PERMANENT_SESSION_LIFETIME'] = 3600  # 1 hour
+    app.config['PERMANENT_SESSION_LIFETIME'] = timedelta(hours=24)
     app.config['MAX_CONTENT_LENGTH'] = 64 * 1024  # 64 KB
 
     # Configure logging

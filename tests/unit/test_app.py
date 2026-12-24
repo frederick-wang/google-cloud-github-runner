@@ -1,3 +1,5 @@
+from datetime import timedelta
+
 from app import create_app
 
 
@@ -26,6 +28,7 @@ class TestAppFactory:
 
         assert app.template_folder.endswith('templates')
         assert app.config['SESSION_REFRESH_EACH_REQUEST'] is False
+        assert app.config['PERMANENT_SESSION_LIFETIME'] == timedelta(hours=24)
         assert bool(app.config['SECRET_KEY']) is True
 
         monkeypatch.setenv('SECRET_KEY', '   ')

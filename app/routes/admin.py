@@ -15,7 +15,9 @@ import urllib.request
 
 from flask import (
     Blueprint,
+    current_app,
     flash,
+    g,
     jsonify,
     redirect,
     render_template,
@@ -63,6 +65,7 @@ LOGIN_MAX_FAILURES = 10
 QUOTA_CACHE_TTL = 15.0
 ANALYTICS_CACHE_TTL = 120.0
 MANIFEST_STATE_TTL = 3600.0
+SESSION_REFRESH_INTERVAL_SECONDS = 900.0
 _RUNNER_NAME_RE = re.compile(r"^gcp-runner-[a-z0-9-]+$")
 _APP_KEY_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{0,31}$")
 _ORG_NAME_RE = re.compile(r"^[a-zA-Z0-9][a-zA-Z0-9-]{0,38}$")
@@ -486,7 +489,32 @@ def require_admin_auth():
         return (jsonify({"error": "Unauthorized"}), 401) if is_json_route else redirect(url_for("admin.login"))
     if request.method == "POST" and not _verify_csrf():
         return (jsonify({"error": "Invalid CSRF token"}), 403) if is_json_route else ("Invalid CSRF token", 403)
+    g.admin_request_authorized = True
     return None
+
+
+def _session_refresh_interval_seconds():
+    """Return the renewal throttle: 15 minutes or half the session lifetime, whichever is shorter."""
+    lifetime_seconds = current_app.permanent_session_lifetime.total_seconds()
+    return min(SESSION_REFRESH_INTERVAL_SECONDS, max(1.0, lifetime_seconds / 2.0))
+
+
+@admin_bp.after_request
+def refresh_admin_session(response):
+    """Slide the admin session expiry at most once per refresh interval.
+
+    SESSION_REFRESH_EACH_REQUEST stays disabled so routine polling does not
+    rewrite the whole signed session cookie on every request. Updating the
+    renewal timestamp makes Flask re-issue the cookie with a fresh expiry and
+    signature timestamp, keeping an active dashboard tab signed in.
+    """
+    if not g.get("admin_request_authorized", False) or not session.get("admin_authed"):
+        return response
+    now = int(time.time())
+    last_refreshed = int(session.get("session_refreshed_at") or 0)
+    if now - last_refreshed >= _session_refresh_interval_seconds():
+        session["session_refreshed_at"] = now
+    return response
 
 
 @admin_bp.route("/login", methods=["GET", "POST"])
@@ -517,6 +545,7 @@ def login():
             session.permanent = True
             session["admin_authed"] = True
             session["csrf_token"] = secrets.token_hex(16)
+            session["session_refreshed_at"] = int(time.time())
             return redirect(url_for("admin.dashboard"))
         _record_login_failure(ip)
         err_key = "login.invalid_password"

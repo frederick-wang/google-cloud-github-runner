@@ -1,5 +1,9 @@
+from datetime import datetime, timedelta, timezone
 import re
+import time
 from unittest.mock import Mock, patch
+
+import flask.sessions
 
 from app.routes.admin import clear_admin_caches
 from app.services.pool_service import PoolStore
@@ -17,6 +21,23 @@ def _login(client, password="strong-admin-password-123"):
     dash = client.get("/admin/")
     assert dash.status_code == 200
     return _extract_csrf(dash.data), dash
+
+
+def _freeze_clock(monkeypatch, clock):
+    class FrozenDateTime(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return datetime.fromtimestamp(clock["now"], tz=tz)
+
+    monkeypatch.setattr(flask.sessions, "datetime", FrozenDateTime)
+    monkeypatch.setattr(time, "time", lambda: clock["now"])
+
+
+def _configure_admin_session_test(client, monkeypatch, tmp_path, clock, lifetime=timedelta(hours=24)):
+    monkeypatch.setenv("ADMIN_PASSWORD", "strong-admin-password-123")
+    monkeypatch.setenv("POOL_CONFIG_PATH", str(tmp_path))
+    client.application.config["PERMANENT_SESSION_LIFETIME"] = lifetime
+    _freeze_clock(monkeypatch, clock)
 
 
 class TestAdminAuthAndSecurity:
@@ -56,6 +77,142 @@ class TestAdminAuthAndSecurity:
         _login(client)
         bad = client.post("/admin/pools/save", data={"new_key": "p1"})
         assert bad.status_code == 403
+
+
+class TestAdminSessionLifecycle:
+    def setup_method(self):
+        clear_admin_caches()
+
+    @patch("app.routes.admin.list_public_apps_metadata", return_value=[])
+    @patch("app.routes.admin.GCloudClient")
+    def test_admin_session_slides_across_original_lifetime(
+        self, mock_gc_cls, mock_meta, client, monkeypatch, tmp_path
+    ):
+        mock_gc_cls.return_value.get_project_quotas.return_value = {}
+        mock_gc_cls.return_value.list_runner_instances.return_value = []
+        clock = {"now": 1_700_000_000.0}
+        _configure_admin_session_test(client, monkeypatch, tmp_path, clock)
+
+        login = client.post("/admin/login", data={"password": "strong-admin-password-123"})
+        assert login.status_code == 302
+        assert client.get_cookie("session").expires == datetime.fromtimestamp(clock["now"] + 86400, tz=timezone.utc)
+
+        immediate = client.get("/admin/api/state")
+        assert immediate.status_code == 200
+        assert "Set-Cookie" not in immediate.headers
+
+        clock["now"] += 899
+        before_interval = client.get("/admin/api/state")
+        assert before_interval.status_code == 200
+        assert "Set-Cookie" not in before_interval.headers
+
+        clock["now"] += 1
+        refreshed = client.get("/admin/api/state")
+        assert refreshed.status_code == 200
+        assert "Set-Cookie" in refreshed.headers
+        assert client.get_cookie("session").expires == datetime.fromtimestamp(clock["now"] + 86400, tz=timezone.utc)
+
+        clock["now"] += 10
+        steady_poll = client.get("/admin/api/state")
+        assert steady_poll.status_code == 200
+        assert "Set-Cookie" not in steady_poll.headers
+
+        clock["now"] += 85491
+        after_original_lifetime = client.get("/admin/api/state")
+        assert after_original_lifetime.status_code == 200
+
+    @patch("app.routes.admin.list_public_apps_metadata", return_value=[])
+    @patch("app.routes.admin.GCloudClient")
+    def test_admin_session_expires_after_idle_lifetime(
+        self, mock_gc_cls, mock_meta, client, monkeypatch, tmp_path
+    ):
+        mock_gc_cls.return_value.get_project_quotas.return_value = {}
+        mock_gc_cls.return_value.list_runner_instances.return_value = []
+        clock = {"now": 1_700_000_000.0}
+        _configure_admin_session_test(client, monkeypatch, tmp_path, clock)
+
+        login = client.post("/admin/login", data={"password": "strong-admin-password-123"})
+        assert login.status_code == 302
+
+        clock["now"] += 3601
+        hidden_gap = client.get("/admin/api/state")
+        assert hidden_gap.status_code == 200
+        assert "Set-Cookie" in hidden_gap.headers
+
+        clock["now"] += 86401
+        expired = client.get("/admin/api/state")
+        assert expired.status_code == 401
+        assert "Set-Cookie" not in expired.headers
+
+    @patch("app.routes.admin.list_public_apps_metadata", return_value=[])
+    @patch("app.routes.admin.GCloudClient")
+    def test_admin_session_refresh_interval_caps_at_half_short_lifetime(
+        self, mock_gc_cls, mock_meta, client, monkeypatch, tmp_path
+    ):
+        mock_gc_cls.return_value.get_project_quotas.return_value = {}
+        mock_gc_cls.return_value.list_runner_instances.return_value = []
+        clock = {"now": 1_700_000_000.0}
+        _configure_admin_session_test(client, monkeypatch, tmp_path, clock, lifetime=timedelta(seconds=60))
+
+        login = client.post("/admin/login", data={"password": "strong-admin-password-123"})
+        assert login.status_code == 302
+
+        clock["now"] += 30
+        refreshed = client.get("/admin/api/state")
+        assert refreshed.status_code == 200
+        assert "Set-Cookie" in refreshed.headers
+        assert client.get_cookie("session").expires == datetime.fromtimestamp(clock["now"] + 60, tz=timezone.utc)
+
+        clock["now"] += 31
+        after_original_lifetime = client.get("/admin/api/state")
+        assert after_original_lifetime.status_code == 200
+
+    @patch("app.routes.admin.list_public_apps_metadata", return_value=[])
+    @patch("app.routes.admin.GCloudClient")
+    def test_rejected_admin_requests_do_not_renew_session(
+        self, mock_gc_cls, mock_meta, client, monkeypatch, tmp_path
+    ):
+        mock_gc_cls.return_value.get_project_quotas.return_value = {}
+        mock_gc_cls.return_value.list_runner_instances.return_value = []
+        clock = {"now": 1_700_000_000.0}
+        _configure_admin_session_test(client, monkeypatch, tmp_path, clock)
+
+        login = client.post("/admin/login", data={"password": "strong-admin-password-123"})
+        assert login.status_code == 302
+
+        clock["now"] += 1000
+        csrf_rejected = client.post("/admin/pools/save", data={})
+        assert csrf_rejected.status_code == 403
+        assert "Set-Cookie" not in csrf_rejected.headers
+
+        monkeypatch.setenv("ADMIN_PASSWORD", "")
+        locked = client.get("/admin/api/state")
+        assert locked.status_code == 403
+        assert "Set-Cookie" not in locked.headers
+
+    @patch("app.routes.admin.list_public_apps_metadata", return_value=[])
+    @patch("app.routes.admin.GCloudClient")
+    def test_logout_and_unauthenticated_requests_do_not_renew_session(
+        self, mock_gc_cls, mock_meta, client, monkeypatch, tmp_path
+    ):
+        mock_gc_cls.return_value.get_project_quotas.return_value = {}
+        mock_gc_cls.return_value.list_runner_instances.return_value = []
+        clock = {"now": 1_700_000_000.0}
+        _configure_admin_session_test(client, monkeypatch, tmp_path, clock)
+
+        unauthenticated = client.get("/admin/api/state")
+        assert unauthenticated.status_code == 401
+        assert "Set-Cookie" not in unauthenticated.headers
+
+        csrf, _ = _login(client)
+        clock["now"] += 1000
+        logout = client.post("/admin/logout", data={"csrf_token": csrf})
+        assert logout.status_code == 302
+        assert client.get_cookie("session") is None
+
+        after_logout = client.get("/admin/api/state")
+        assert after_logout.status_code == 401
+        assert "Set-Cookie" not in after_logout.headers
 
 
 class TestAdminPoolAndInstanceOperations:
