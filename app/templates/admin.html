@@ -20,6 +20,7 @@
 <body class="admin-body"
     data-csrf="{{ csrf_token }}"
     data-state-url="{{ url_for('admin.api_state') }}"
+    data-login-url="{{ url_for('admin.login') }}"
     data-preflight-url="{{ url_for('admin.preflight_pool') }}"
     data-manifest-url="{{ url_for('admin.create_app_manifest') }}"
     data-delete-url="{{ url_for('admin.delete_instance') }}"
