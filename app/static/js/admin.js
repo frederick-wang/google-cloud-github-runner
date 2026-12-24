@@ -52,6 +52,8 @@
         dirty: false,
         lastSyncMs: Date.now(),
         refreshInFlight: false,
+        refreshController: null,
+        submitting: false,
         tipTarget: null,
         tipTimer: null,
         tipLastHideMs: 0,
@@ -626,6 +628,7 @@
 
     var csrfToken = body.getAttribute("data-csrf") || "";
     var stateUrl = body.getAttribute("data-state-url") || "";
+    var loginUrl = body.getAttribute("data-login-url") || "";
     var preflightUrl = body.getAttribute("data-preflight-url") || "";
     var manifestUrl = body.getAttribute("data-manifest-url") || "";
     var deleteUrl = body.getAttribute("data-delete-url") || "";
@@ -789,6 +792,7 @@
                 if (typeof form.requestSubmit === "function") {
                     form.requestSubmit(btn);
                 } else {
+                    state.submitting = true;
                     form.submit();
                 }
             } finally {
@@ -1091,6 +1095,7 @@
                 hidden.value = res.data.manifest;
                 postForm.appendChild(hidden);
                 document.body.appendChild(postForm);
+                state.submitting = true;
                 postForm.submit();
             })
             .catch(function (err) {
@@ -1544,8 +1549,14 @@
         }
     }
 
+    function abortRefreshNow() {
+        if (!state.refreshController) return;
+        state.refreshController.abort();
+        state.refreshController = null;
+    }
+
     function refreshNow(force) {
-        if (!stateUrl || state.refreshInFlight) return;
+        if (!stateUrl || state.refreshInFlight || state.submitting) return;
         if (!force && (document.hidden || state.dirty || isEditingAnyForm())) return;
 
         state.refreshInFlight = true;
@@ -1553,14 +1564,24 @@
 
         var url = force ? stateUrl + (stateUrl.indexOf("?") === -1 ? "?force=1" : "&force=1") : stateUrl;
         var controller = typeof AbortController === "function" ? new AbortController() : null;
+        state.refreshController = controller;
         var timeoutId = controller ? setTimeout(function () { controller.abort(); }, 15000) : null;
         var opts = { headers: { Accept: "application/json" } };
         if (controller) opts.signal = controller.signal;
 
         fetch(url, opts)
             .then(function (r) {
-                if (r.status === 401 || r.status === 403) {
+                if (r.status === 403) {
                     markSessionExpired();
+                    return null;
+                }
+                if (r.status === 401) {
+                    if (!loginUrl || state.dirty || isEditingAnyForm()) {
+                        markSessionExpired();
+                        return null;
+                    }
+                    state.autoRefresh = false;
+                    window.location.assign(loginUrl);
                     return null;
                 }
                 return r.json();
@@ -1571,14 +1592,28 @@
                 applyStateSnapshot(data);
             })
             .catch(function () {
-                // Keep existing view on transient network hiccup or timeout.
+                // Keep existing view on transient network hiccup, timeout, or aborted poll.
             })
             .finally(function () {
                 if (timeoutId) clearTimeout(timeoutId);
+                if (state.refreshController === controller) {
+                    state.refreshController = null;
+                }
                 state.refreshInFlight = false;
                 if (manualRefreshBtn) manualRefreshBtn.classList.remove("is-spinning");
             });
     }
+
+    document.addEventListener("submit", function (ev) {
+        abortRefreshNow();
+        if (!ev.defaultPrevented) {
+            state.submitting = true;
+        }
+    });
+
+    window.addEventListener("pageshow", function () {
+        state.submitting = false;
+    });
 
     window.addEventListener("beforeunload", function (ev) {
         if (state.dirty) {

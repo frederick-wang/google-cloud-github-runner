@@ -397,6 +397,7 @@ class TestAdminPoolAndInstanceOperations:
         assert dash_en.status_code == 200
         assert b'title="' not in dash_en.data
         assert b"Worker Pools" in dash_en.data
+        assert b'data-login-url="/admin/login"' in dash_en.data
 
         api = client.get("/admin/api/state")
         assert api.status_code == 200
